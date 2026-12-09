@@ -14,6 +14,15 @@ final class BookTests: XCTestCase {
         XCTAssertEqual(book.chapters.first?.paragraphs, ["你好", "世界"])
     }
 
+    func testTXTReadsGB18030FourByteCharacters() throws {
+        let url = try temporaryFolder().appendingPathComponent("扩展汉字.txt")
+        try Data([0x95, 0x32, 0x82, 0x36]).write(to: url)
+
+        let book = try BookImporter.read(url)
+
+        XCTAssertEqual(book.chapters.first?.paragraphs, ["𠀀"])
+    }
+
     func testTXTFindsHeadingsAndKeepsTextBeforeThem() throws {
         let url = try temporaryFolder().appendingPathComponent("短篇.txt")
         try "前言内容\r第一章 山雨\r\n出发。\n第2章 城门\n抵达。".write(to: url, atomically: true, encoding: .utf8)

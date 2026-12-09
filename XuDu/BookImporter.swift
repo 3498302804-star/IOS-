@@ -85,12 +85,12 @@ enum BookImporter {
         }
 
         let gb18030RawValue = CFStringConvertEncodingToNSStringEncoding(
-            CFStringEncoding(CFStringEncodings(rawValue: 0x0632).rawValue)
+            CFStringEncoding(0x0632)
         )
         let encodings = [
             String.Encoding(rawValue: UInt(gb18030RawValue)),
             String.Encoding(rawValue: UInt(CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings(rawValue: 0x0930).rawValue)
+                CFStringEncoding(0x0930)
             )))
         ]
         for encoding in encodings {
