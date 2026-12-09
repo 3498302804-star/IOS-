@@ -1,0 +1,46 @@
+name: Build unsigned iOS IPA
+
+"on": workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Resolve Swift packages
+        run: >-
+          xcodebuild -resolvePackageDependencies
+          -project XuDu.xcodeproj
+          -scheme XuDu
+
+      - name: Build for iPhone
+        run: >-
+          xcodebuild
+          -project XuDu.xcodeproj
+          -scheme XuDu
+          -configuration Release
+          -sdk iphoneos
+          -derivedDataPath "$RUNNER_TEMP/DerivedData"
+          CODE_SIGNING_ALLOWED=NO
+          CODE_SIGNING_REQUIRED=NO
+          CODE_SIGN_IDENTITY=""
+          build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/XuDu.app" "$RUNNER_TEMP/Payload/XuDu.app"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/Payload" "$GITHUB_WORKSPACE/XuDu-unsigned.ipa"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: XuDu-unsigned-ipa
+          path: XuDu-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
