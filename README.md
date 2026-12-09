@@ -24,7 +24,7 @@
 
 ### 使用 GitHub Actions
 
-1. 将 `XuDu` 文件夹内容放入仓库根目录，保留 `.github/workflows/build-ios-ipa.yml`。
+1. 将项目文件放入仓库根目录，保留 `.github/workflows/main.yml`。
 2. 推送到 GitHub 后，打开仓库的 `Actions` 页面并运行 `Build unsigned iOS IPA`。
 3. 构建成功后，在该次运行页面的 `Artifacts` 中下载 `XuDu-unsigned-ipa`。
 4. 将 IPA 导入你使用的自行签名工具，并用自己的 Apple ID 或开发者证书签名后安装。
