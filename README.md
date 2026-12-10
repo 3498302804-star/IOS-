@@ -1,6 +1,6 @@
 # 序读
 
-序读 1.6 是一款简洁的本地小说阅读器。它支持从 iPhone 的“文件”导入 TXT 和未加密 EPUB，书籍、章节和阅读进度都保存在应用沙盒中。
+序读 1.7 是一款简洁的本地小说阅读器。它支持从 iPhone 的“文件”导入 TXT 和未加密 EPUB，书籍、章节和阅读进度都保存在应用沙盒中。
 
 ## 当前功能
 
@@ -16,11 +16,13 @@
 - 可保存字号、系统/衬线/圆体/等宽字体、七种文字颜色和书页背景
 - 自定义阅读背景、屏幕亮度和自动调低亮度的护眼模式
 - 仿真、覆盖、平移、上下和无动画翻页样式
+- 上下模式翻动整页，并随上滑或下滑方向翻至上一页或下一页
 - 可暂停的自动阅读和 3 至 20 秒翻页间隔
 - 调整行间距、段间距和页边距，以及阅读时屏幕常亮
 - 单手点按翻页、阅读进度/时间/电量显示和下拉添加书签
 - 可在阅读状态栏显示当前章节页码或全书阅读百分比
 - 可切换手机状态栏显示，并在阅读时保持屏幕常亮
+- 阅读位置在翻页时即时更新，暂停翻页后自动保存，并在退出或切到后台时立即保存
 - 使用随附的自制渐彩门扉 App 图标
 - iOS 17 及以上，原生 SwiftUI
 
@@ -36,13 +38,13 @@
 
 ### 使用 GitHub Actions
 
-1. 将项目文件放入仓库根目录，保留 `.github/workflows/main.yml`。
+1. 解压源码包，将解压得到的 `XuDu` 文件夹内全部内容上传到仓库根目录，确认 `.github/workflows/main.yml` 和 `XuDu.xcodeproj` 都直接位于仓库根目录下。不要把 ZIP 压缩包直接上传到仓库。
 2. 推送到 GitHub 后，打开仓库的 `Actions` 页面并运行 `Build unsigned iOS IPA`。
-3. 构建成功后，在该次运行页面的 `Artifacts` 中下载 `XuDu-1.6-unsigned-ipa`。
-4. 解压下载的 artifact，即可取得 `XuDu-1.6-unsigned.ipa`。
+3. 构建成功后，在该次运行页面的 `Artifacts` 中下载 `XuDu-1.7-unsigned-ipa`。
+4. 解压下载的 artifact，即可取得 `XuDu-1.7-unsigned.ipa`。
 5. 将 IPA 导入你使用的自行签名工具，并用自己的 Apple ID 或开发者证书签名后安装。
 
-工作流使用 GitHub 托管的 macOS runner 编译，生成 iOS 17 及以上设备使用的未签名 IPA。下载的文件是 Actions artifact 压缩包，解压后可取得 `XuDu-1.6-unsigned.ipa`。
+工作流使用 GitHub 托管的 macOS runner 编译，生成 iOS 17 及以上设备使用的未签名 IPA。下载的文件是 Actions artifact 压缩包，解压后可取得 `XuDu-1.7-unsigned.ipa`。
 
 ### 使用 Xcode
 

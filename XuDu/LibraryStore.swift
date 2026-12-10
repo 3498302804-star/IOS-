@@ -145,13 +145,16 @@ final class LibraryStore: ObservableObject {
         try disk.readChapter(bookID: bookID, index: index)
     }
 
-    func updatePosition(_ position: ReadingPosition, for bookID: UUID) {
+    func updatePosition(_ position: ReadingPosition, for bookID: UUID, persist: Bool = true) {
         guard let index = books.firstIndex(where: { $0.id == bookID }) else { return }
-        guard books[index].position != position || books[index].lastOpenedAt == nil else { return }
 
-        books[index].position = position
-        books[index].lastOpenedAt = Date()
-        try? disk.saveIndex(books)
+        if books[index].position != position || books[index].lastOpenedAt == nil {
+            books[index].position = position
+            books[index].lastOpenedAt = Date()
+        }
+        if persist {
+            try? disk.saveIndex(books)
+        }
     }
 
     func bookmarks(for bookID: UUID) -> [ReadingBookmark] {

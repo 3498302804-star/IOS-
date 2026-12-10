@@ -87,6 +87,10 @@ enum ReaderTurnStyle: String, CaseIterable, Identifiable {
     case vertical
     case none
 
+    var pageTurnAxis: ReaderPageAxis {
+        self == .vertical ? .vertical : .horizontal
+    }
+
     var id: String { rawValue }
 
     var title: String {
@@ -102,6 +106,40 @@ enum ReaderTurnStyle: String, CaseIterable, Identifiable {
         case .none:
             return "无动画"
         }
+    }
+}
+
+enum ReaderPageAxis: Equatable, Sendable {
+    case horizontal
+    case vertical
+
+}
+
+enum ReaderPageTurnDirection: Equatable, Sendable {
+    case forward
+    case backward
+}
+
+enum ReaderPageSwipe {
+    static let minimumDistance: CGFloat = 72
+
+    static func direction(
+        translation: CGSize,
+        for axis: ReaderPageAxis
+    ) -> ReaderPageTurnDirection? {
+        let primaryDistance: CGFloat
+        let secondaryDistance: CGFloat
+        switch axis {
+        case .vertical:
+            primaryDistance = -translation.height
+            secondaryDistance = abs(translation.width)
+        case .horizontal:
+            primaryDistance = -translation.width
+            secondaryDistance = abs(translation.height)
+        }
+        guard abs(primaryDistance) >= minimumDistance,
+              abs(primaryDistance) > secondaryDistance * 1.2 else { return nil }
+        return primaryDistance > 0 ? .forward : .backward
     }
 }
 

@@ -33,6 +33,10 @@ struct ReaderView: View {
     @State private var currentPageIndex = 0
     @State private var pages: [ReaderPage] = []
     @State private var pageSize = CGSize.zero
+    @State private var isTurningForward = true
+    @State private var pendingChapterLandingAtEnd = false
+    @State private var pageLayoutUpdateTask: Task<Void, Never>?
+    @State private var readingPositionPersistenceTask: Task<Void, Never>?
     @State private var isShowingContents = false
     @State private var isShowingSettings = false
     @State private var isShowingBookmarks = false
@@ -74,6 +78,27 @@ struct ReaderView: View {
         ReaderTurnStyle(rawValue: turnStyleRawValue) ?? .cover
     }
 
+    private var pageAxis: ReaderPageAxis {
+        turnStyle.pageTurnAxis
+    }
+
+    private var pageLayoutKey: String {
+        "\(fontSize)|\(fontStyleRawValue)|\(themeRawValue)|\(textColorHex)|\(nightTextColorHex)|\(textLineSpacing)|\(paragraphSpacing)|\(pageInset)|\(showReadingStatus)"
+    }
+
+    private var currentReadingPosition: ReadingPosition {
+        ReadingPosition(
+            chapter: currentChapter,
+            paragraph: currentParagraph,
+            offset: currentOffset
+        )
+    }
+
+    private var visiblePageIdentity: String {
+        let page = pages[safe: currentPageIndex]
+        return "\(page?.position.chapter ?? currentChapter)-\(page?.id ?? currentPageIndex)"
+    }
+
     private var progressDisplay: ReadingProgressDisplay {
         ReadingProgressDisplay(rawValue: progressDisplayRawValue) ?? .page
     }
@@ -102,29 +127,30 @@ struct ReaderView: View {
             width: max(size.width - margins, 1),
             height: max(size.height - margins - statusHeight, 1)
         )
-        let page = readerPage(width: size.width, availablePageSize: availablePageSize)
+        let page = readerPage(size: size, availablePageSize: availablePageSize)
         let navigation = withReaderNavigation(page)
         let presentations = withReaderPresentations(navigation)
-        let preferences = withReaderPreferences(presentations, availablePageSize: availablePageSize)
+        let preferences = withReaderPreferences(presentations)
         return withReaderLifecycle(preferences)
     }
 
-    private func readerPage(width: CGFloat, availablePageSize: CGSize) -> some View {
+    private func readerPage(size: CGSize, availablePageSize: CGSize) -> some View {
         VStack(spacing: 0) {
-            Group {
+            ZStack(alignment: .topLeading) {
                 if pages.indices.contains(currentPageIndex) {
                     ReaderPageContent(page: pages[currentPageIndex])
                         .padding(.horizontal, pageInset)
                         .padding(.vertical, pageInset)
-                        .id(currentPageIndex)
-                        .transition(turnStyle.transition)
-                        .animation(turnStyle.animation, value: currentPageIndex)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .id(visiblePageIdentity)
+                        .transition(turnStyle.transition(isForward: isTurningForward))
                 } else {
                     ProgressView()
                         .tint(readerTextColor)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
 
             if showReadingStatus {
                 readingStatus
@@ -134,25 +160,33 @@ struct ReaderView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .contentShape(Rectangle())
         .background(readerBackgroundColor.ignoresSafeArea())
         .onTapGesture { (location: CGPoint) in
-            handlePageTap(at: location, width: width)
+            handlePageTap(at: location, size: size)
         }
-        .simultaneousGesture(DragGesture(minimumDistance: 36).onEnded { value in
-            handlePageSwipe(value)
-        })
-        .simultaneousGesture(DragGesture(minimumDistance: 64).onEnded { value in
-            handleBookmarkPull(value)
-        })
+        .simultaneousGesture(
+            DragGesture(minimumDistance: ReaderPageSwipe.minimumDistance).onEnded(handlePageDrag)
+        )
+        .onChange(of: pageLayoutKey) { _, _ in schedulePageLayoutUpdate() }
         .onAppear { prepareReader(availablePageSize: availablePageSize) }
         .onChange(of: availablePageSize) { _, newSize in
+            guard newSize != pageSize else { return }
             pageSize = newSize
-            buildPages()
+            schedulePageLayoutUpdate()
         }
         .onChange(of: currentChapter) { _, _ in
             loadCurrentChapter()
             buildPages()
+            guard pendingChapterLandingAtEnd else { return }
+            pendingChapterLandingAtEnd = false
+            guard let lastPage = pages.indices.last else {
+                persistReadingPosition()
+                return
+            }
+            currentPageIndex = lastPage
+            updatePosition(from: pages[lastPage].position)
         }
     }
 
@@ -263,6 +297,7 @@ struct ReaderView: View {
         let sheets = content
             .sheet(isPresented: $isShowingContents) {
                 ContentsView(book: book, selectedChapter: currentChapter) { chapter in
+                    isTurningForward = chapter >= currentChapter
                     show(position: ReadingPosition(chapter: chapter, paragraph: 0))
                     isShowingContents = false
                 }
@@ -281,6 +316,7 @@ struct ReaderView: View {
                     bookmarks: library.bookmarks(for: book.id),
                     deleteBookmark: deleteBookmark
                 ) { bookmark in
+                    isTurningForward = isForward(bookmark.position)
                     show(position: bookmark.position)
                     isShowingBookmarks = false
                 }
@@ -332,7 +368,7 @@ struct ReaderView: View {
         )
     }
 
-    private func withReaderPreferences(_ content: some View, availablePageSize: CGSize) -> some View {
+    private func withReaderPreferences(_ content: some View) -> some View {
         let display = content
             .onChange(of: brightness) { _, _ in setScreenBrightness() }
             .onChange(of: eyeProtection) { _, _ in setScreenBrightness() }
@@ -346,18 +382,6 @@ struct ReaderView: View {
         return display
             .onChange(of: themeRawValue) { _, _ in
                 syncBackgroundWithTheme()
-                buildPages()
-            }
-            .onChange(of: fontSize) { _, _ in buildPages() }
-            .onChange(of: fontStyleRawValue) { _, _ in buildPages() }
-            .onChange(of: textColorHex) { _, _ in buildPages() }
-            .onChange(of: nightTextColorHex) { _, _ in buildPages() }
-            .onChange(of: backgroundColorHex) { _, _ in buildPages() }
-            .onChange(of: textLineSpacing) { _, _ in buildPages() }
-            .onChange(of: paragraphSpacing) { _, _ in buildPages() }
-            .onChange(of: pageInset) { _, _ in
-                pageSize = availablePageSize
-                buildPages()
             }
     }
 
@@ -366,9 +390,18 @@ struct ReaderView: View {
             .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
             .onDisappear(perform: cleanUpReaderState)
             .preferredColorScheme(theme == .dark ? .dark : .light)
-            .onReceive(Timer.publish(every: autoAdvanceInterval, on: .main, in: .common).autoconnect()) { _ in
+            .task(id: isAutoReading ? autoAdvanceInterval : nil) {
                 guard isAutoReading else { return }
-                advanceAutoReading()
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: .milliseconds(Int64(autoAdvanceInterval * 1_000)))
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    advanceAutoReading()
+                    guard isAutoReading else { return }
+                }
             }
             .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { now in
                 currentTime = now
@@ -378,17 +411,28 @@ struct ReaderView: View {
             }
     }
 
-    private func handlePageTap(at location: CGPoint, width: CGFloat) {
-        let isCenterTap = abs(location.x - width / 2) <= width * 0.26
+    private func handlePageTap(at location: CGPoint, size: CGSize) {
+        let isCenterTap = abs(location.x - size.width / 2) <= size.width * 0.26 &&
+            (pageAxis == .vertical
+                ? abs(location.y - size.height / 2) <= size.height * 0.2
+                : abs(location.y - size.height / 2) <= size.height * 0.42)
         if isCenterTap {
             withAnimation(.easeInOut(duration: 0.2)) {
                 isShowingControls.toggle()
             }
+        } else if pageAxis == .vertical {
+            if location.y > size.height * 0.76 {
+                movePage(by: 1)
+            } else if location.y < size.height * 0.24 {
+                movePage(by: -1)
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) { isShowingControls.toggle() }
+            }
         } else if singleHandMode {
             movePage(by: 1)
-        } else if location.x < width * 0.24 {
+        } else if location.x < size.width * 0.24 {
             movePage(by: -1)
-        } else if location.x > width * 0.76 {
+        } else if location.x > size.width * 0.76 {
             movePage(by: 1)
         } else {
             withAnimation(.easeInOut(duration: 0.2)) {
@@ -397,19 +441,22 @@ struct ReaderView: View {
         }
     }
 
-    private func handlePageSwipe(_ value: DragGesture.Value) {
-        let horizontalTravel = abs(value.translation.width)
-        guard horizontalTravel > 72,
-              horizontalTravel > abs(value.translation.height) * 1.35 else { return }
-        isShowingControls = true
-        movePage(by: value.translation.width < 0 ? 1 : -1)
-    }
+    private func handlePageDrag(_ value: DragGesture.Value) {
+        if pageAxis == .horizontal,
+           pullToAddBookmark,
+           value.startLocation.y <= 72,
+           value.startLocation.x <= 72,
+           ReaderPageSwipe.direction(translation: value.translation, for: .vertical) == .backward {
+            addBookmark()
+            return
+        }
 
-    private func handleBookmarkPull(_ value: DragGesture.Value) {
-        guard pullToAddBookmark,
-              value.translation.height > 84,
-              value.translation.height > abs(value.translation.width) * 1.35 else { return }
-        addBookmark()
+        let pageDirection = ReaderPageSwipe.direction(translation: value.translation, for: pageAxis)
+        if let pageDirection {
+            isTurningForward = pageDirection == .forward
+            isShowingControls = true
+            movePage(by: pageDirection == .forward ? 1 : -1)
+        }
     }
 
     private func prepareReader(availablePageSize: CGSize) {
@@ -445,6 +492,8 @@ struct ReaderView: View {
 
     private func cleanUpReaderState() {
         isAutoReading = false
+        pageLayoutUpdateTask?.cancel()
+        readingPositionPersistenceTask?.cancel()
         persistReadingPosition()
         restoreScreenBrightness()
         UIApplication.shared.isIdleTimerDisabled = false
@@ -495,38 +544,44 @@ struct ReaderView: View {
     }
 
     private func persistReadingPosition() {
-        library.updatePosition(
-            ReadingPosition(
-                chapter: currentChapter,
-                paragraph: currentParagraph,
-                offset: currentOffset
-            ),
-            for: book.id
-        )
+        readingPositionPersistenceTask?.cancel()
+        readingPositionPersistenceTask = nil
+        library.updatePosition(currentReadingPosition, for: book.id)
     }
 
     private func show(position: ReadingPosition) {
         guard (0..<max(book.chapterCount, 1)).contains(position.chapter) else { return }
-        currentChapter = position.chapter
-        currentParagraph = max(position.paragraph, 0)
-        currentOffset = max(position.offset, 0)
-        currentPageIndex = pageIndex(for: position)
+        isTurningForward = isForward(position)
+        let sameChapter = position.chapter == currentChapter
+        withAnimation(turnStyle.animation) {
+            currentChapter = position.chapter
+            currentParagraph = max(position.paragraph, 0)
+            currentOffset = max(position.offset, 0)
+            currentPageIndex = sameChapter ? pageIndex(for: position) : 0
+        }
         persistReadingPosition()
     }
 
-    private func moveChapter(by offset: Int) {
+    private func moveChapter(by offset: Int, openAtEnd: Bool = false) {
         let nextChapter = currentChapter + offset
         guard nextChapter >= 0, nextChapter < book.chapterCount else { return }
-        currentParagraph = 0
-        currentOffset = 0
-        currentPageIndex = 0
-        currentChapter = nextChapter
-        persistReadingPosition()
+        isTurningForward = offset > 0
+        pendingChapterLandingAtEnd = openAtEnd
+        withAnimation(turnStyle.animation) {
+            currentParagraph = 0
+            currentOffset = 0
+            currentPageIndex = 0
+            currentChapter = nextChapter
+        }
+        if !openAtEnd {
+            persistReadingPosition()
+        }
     }
 
     private func movePage(by offset: Int) {
         let nextPage = currentPageIndex + offset
         if pages.indices.contains(nextPage) {
+            isTurningForward = offset > 0
             withAnimation(turnStyle.animation) {
                 currentPageIndex = nextPage
                 updatePosition(from: pages[nextPage].position)
@@ -536,7 +591,7 @@ struct ReaderView: View {
 
         guard (offset < 0 && currentChapter > 0) ||
                 (offset > 0 && currentChapter + 1 < book.chapterCount) else { return }
-        moveChapter(by: offset < 0 ? -1 : 1)
+        moveChapter(by: offset < 0 ? -1 : 1, openAtEnd: offset < 0)
     }
 
     private func backgroundHex(for theme: ReaderTheme) -> String {
@@ -623,13 +678,50 @@ struct ReaderView: View {
         return max(firstPageAfterPosition - 1, 0)
     }
 
+    private func isForward(_ position: ReadingPosition) -> Bool {
+        let isAfterCurrentPosition = position.chapter > currentChapter ||
+            (position.chapter == currentChapter && position.paragraph > currentParagraph) ||
+            (position.chapter == currentChapter && position.paragraph == currentParagraph &&
+                position.offset >= currentOffset)
+        return isAfterCurrentPosition
+    }
+
     private func updatePosition(from position: ReadingPosition) {
         currentParagraph = position.paragraph
         currentOffset = position.offset
-        persistReadingPosition()
+        library.updatePosition(currentReadingPosition, for: book.id, persist: false)
+        scheduleReadingPositionPersistence()
+    }
+
+    private func scheduleReadingPositionPersistence() {
+        readingPositionPersistenceTask?.cancel()
+        readingPositionPersistenceTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            readingPositionPersistenceTask = nil
+            library.updatePosition(currentReadingPosition, for: book.id)
+        }
+    }
+
+    private func schedulePageLayoutUpdate() {
+        pageLayoutUpdateTask?.cancel()
+        pageLayoutUpdateTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(260))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            buildPages()
+        }
     }
 
     private func buildPages() {
+        pageLayoutUpdateTask?.cancel()
         guard pageSize.width > 1, pageSize.height > 1, !paragraphs.isEmpty else {
             pages = []
             currentPageIndex = 0
@@ -641,15 +733,19 @@ struct ReaderView: View {
             paragraph: currentParagraph,
             offset: currentOffset
         )
+        let pageFont = fontStyle.uiFont(size: CGFloat(fontSize))
+        let pageTextColor = UIColor(readerTextColor)
+        let pageLineSpacing = CGFloat(fontSize * textLineSpacing)
+        let pageParagraphSpacing = CGFloat(paragraphSpacing)
         syncBackgroundWithTheme()
         pages = ReaderPagination.makePages(
             paragraphs: paragraphs,
             chapter: currentChapter,
             size: pageSize,
-            font: fontStyle.uiFont(size: CGFloat(fontSize)),
-            textColor: UIColor(readerTextColor),
-            lineSpacing: CGFloat(fontSize * textLineSpacing),
-            paragraphSpacing: CGFloat(paragraphSpacing)
+            font: pageFont,
+            textColor: pageTextColor,
+            lineSpacing: pageLineSpacing,
+            paragraphSpacing: pageParagraphSpacing
         )
         currentPageIndex = pageIndex(for: savedPosition)
         if let page = pages[safe: currentPageIndex] {
@@ -660,9 +756,7 @@ struct ReaderView: View {
 
     private func showContents() {
         isShowingSettings = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            isShowingContents = true
-        }
+        isShowingContents = true
     }
 }
 
@@ -753,6 +847,7 @@ private struct ReaderPageContent: UIViewRepresentable {
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
+        guard textView.attributedText?.isEqual(to: page.text) != true else { return }
         textView.attributedText = page.text
     }
 }
@@ -859,30 +954,36 @@ private extension ReaderTurnStyle {
         self == .none ? nil : .easeInOut(duration: self == .pageCurl ? 0.46 : 0.32)
     }
 
-    var transition: AnyTransition {
+    func transition(isForward: Bool) -> AnyTransition {
         switch self {
         case .pageCurl:
             .asymmetric(
                 insertion: .modifier(
-                    active: ReaderPageTurn(progress: 0),
-                    identity: ReaderPageTurn(progress: 1)
+                    active: ReaderPageTurn(progress: 0, isForward: isForward),
+                    identity: ReaderPageTurn(progress: 1, isForward: isForward)
                 ),
                 removal: .modifier(
-                    active: ReaderPageTurn(progress: 1),
-                    identity: ReaderPageTurn(progress: 0)
+                    active: ReaderPageTurn(progress: 1, isForward: isForward),
+                    identity: ReaderPageTurn(progress: 0, isForward: isForward)
                 )
             )
         case .cover:
-            .asymmetric(insertion: .move(edge: .trailing), removal: .opacity)
+            .asymmetric(
+                insertion: .move(edge: isForward ? .trailing : .leading),
+                removal: .opacity
+            )
         case .slide:
             .asymmetric(
-                insertion: .move(edge: .trailing).combined(with: .opacity),
-                removal: .move(edge: .leading).combined(with: .opacity)
+                insertion: .move(edge: isForward ? .trailing : .leading).combined(with: .opacity),
+                removal: .move(edge: isForward ? .leading : .trailing).combined(with: .opacity)
             )
         case .vertical:
-            .asymmetric(
-                insertion: .move(edge: .bottom).combined(with: .opacity),
-                removal: .move(edge: .top).combined(with: .opacity)
+            .modifier(
+                active: ReaderPageFlipTransition(
+                    rotation: isForward ? -88 : 88,
+                    isForward: isForward
+                ),
+                identity: ReaderPageFlipTransition(rotation: 0, isForward: isForward)
             )
         case .none:
             .identity
@@ -892,16 +993,49 @@ private extension ReaderTurnStyle {
 
 private struct ReaderPageTurn: ViewModifier {
     let progress: Double
+    let isForward: Bool
 
     func body(content: Content) -> some View {
         content
             .rotation3DEffect(
-                .degrees(progress == 0 ? -82 : 0),
+                .degrees(progress == 0 ? (isForward ? -82 : 82) : 0),
                 axis: (x: 0, y: 1, z: 0),
-                anchor: .leading,
+                anchor: isForward ? .leading : .trailing,
                 perspective: 0.72
             )
             .opacity(progress)
+            .clipped()
+    }
+}
+
+private struct ReaderPageFlipTransition: ViewModifier, Animatable {
+    var rotation: Double
+    let isForward: Bool
+
+    var animatableData: Double {
+        get { rotation }
+        set { rotation = newValue }
+    }
+
+    init(rotation: Double, isForward: Bool) {
+        self.rotation = rotation
+        self.isForward = isForward
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .rotation3DEffect(
+                .degrees(rotation),
+                axis: (x: 1, y: 0, z: 0),
+                anchor: isForward ? .bottom : .top,
+                perspective: 0.72
+            )
+            .shadow(
+                color: .black.opacity(min(abs(rotation) / 88, 1) * 0.18),
+                radius: 12,
+                x: 0,
+                y: isForward ? -5 : 5
+            )
             .clipped()
     }
 }

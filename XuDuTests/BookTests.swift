@@ -131,6 +131,31 @@ final class BookTests: XCTestCase {
         )
     }
 
+    func testVerticalPageTurnUsesWholePageFlipAndRespectsSwipeDirection() {
+        let style = ReaderTurnStyle.vertical
+
+        XCTAssertEqual(style.pageTurnAxis, .vertical)
+        XCTAssertEqual(
+            ReaderPageSwipe.direction(translation: CGSize(width: 6, height: -96), for: style.pageTurnAxis),
+            .forward
+        )
+        XCTAssertEqual(
+            ReaderPageSwipe.direction(translation: CGSize(width: -6, height: 96), for: style.pageTurnAxis),
+            .backward
+        )
+        XCTAssertNil(ReaderPageSwipe.direction(translation: CGSize(width: 96, height: 0), for: style.pageTurnAxis))
+    }
+
+    func testHorizontalPageTurnIgnoresVerticalSwipes() {
+        XCTAssertEqual(
+            ReaderPageSwipe.direction(translation: CGSize(width: -96, height: 6), for: ReaderTurnStyle.slide.pageTurnAxis),
+            .forward
+        )
+        XCTAssertNil(
+            ReaderPageSwipe.direction(translation: CGSize(width: 0, height: -96), for: ReaderTurnStyle.slide.pageTurnAxis)
+        )
+    }
+
     func testTXTFindsHeadingsAndKeepsTextBeforeThem() throws {
         let url = try temporaryFolder().appendingPathComponent("短篇.txt")
         try "前言内容\r第一章 山雨\r\n出发。\n第2章 城门\n抵达。".write(to: url, atomically: true, encoding: .utf8)
