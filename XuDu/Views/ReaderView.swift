@@ -91,186 +91,176 @@ struct ReaderView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let availablePageSize = CGSize(
-                width: max(geometry.size.width - CGFloat(pageInset * 2), 1),
-                height: max(
-                    geometry.size.height - CGFloat(pageInset * 2) - (showReadingStatus ? 56 : 0),
-                    1
-                )
-            )
+            readerContent(in: geometry.size)
+        }
+    }
 
-            VStack(spacing: 0) {
-                Group {
-                    if pages.indices.contains(currentPageIndex) {
-                        ReaderPageContent(page: pages[currentPageIndex])
-                            .padding(.horizontal, pageInset)
-                            .padding(.vertical, pageInset)
-                            .id(currentPageIndex)
-                            .transition(turnStyle.transition)
-                            .animation(turnStyle.animation, value: currentPageIndex)
-                    } else {
-                        ProgressView()
-                            .tint(readerTextColor)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func readerContent(in size: CGSize) -> some View {
+        let margins = CGFloat(pageInset * 2)
+        let statusHeight: CGFloat = showReadingStatus ? 56 : 0
+        let availablePageSize = CGSize(
+            width: max(size.width - margins, 1),
+            height: max(size.height - margins - statusHeight, 1)
+        )
+        let page = readerPage(width: size.width, availablePageSize: availablePageSize)
+        let navigation = withReaderNavigation(page)
+        let presentations = withReaderPresentations(navigation)
+        let preferences = withReaderPreferences(presentations, availablePageSize: availablePageSize)
+        return withReaderLifecycle(preferences)
+    }
 
-                if showReadingStatus {
-                    readingStatus
+    private func readerPage(width: CGFloat, availablePageSize: CGSize) -> some View {
+        VStack(spacing: 0) {
+            Group {
+                if pages.indices.contains(currentPageIndex) {
+                    ReaderPageContent(page: pages[currentPageIndex])
                         .padding(.horizontal, pageInset)
-                        .frame(height: 56)
-                        .allowsHitTesting(false)
+                        .padding(.vertical, pageInset)
+                        .id(currentPageIndex)
+                        .transition(turnStyle.transition)
+                        .animation(turnStyle.animation, value: currentPageIndex)
+                } else {
+                    ProgressView()
+                        .tint(readerTextColor)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .background(readerBackgroundColor.ignoresSafeArea())
-            .onTapGesture { location in
-                let isCenterTap = abs(location.x - geometry.size.width / 2) <= geometry.size.width * 0.26
-                if isCenterTap {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isShowingControls.toggle()
-                    }
-                } else if singleHandMode {
-                    movePage(by: 1)
-                } else if location.x < geometry.size.width * 0.24 {
-                    movePage(by: -1)
-                } else if location.x > geometry.size.width * 0.76 {
-                    movePage(by: 1)
-                } else {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isShowingControls.toggle()
-                    }
-                }
+
+            if showReadingStatus {
+                readingStatus
+                    .padding(.horizontal, pageInset)
+                    .frame(height: 56)
+                    .allowsHitTesting(false)
             }
-            .simultaneousGesture(DragGesture(minimumDistance: 36).onEnded { value in
-                let horizontalTravel = abs(value.translation.width)
-                guard horizontalTravel > 72,
-                      horizontalTravel > abs(value.translation.height) * 1.35 else { return }
-                isShowingControls = true
-                movePage(by: value.translation.width < 0 ? 1 : -1)
-            })
-            .simultaneousGesture(DragGesture(minimumDistance: 64).onEnded { value in
-                guard pullToAddBookmark,
-                      value.translation.height > 84,
-                      value.translation.height > abs(value.translation.width) * 1.35 else { return }
-                addBookmark()
-            })
-            .onAppear {
-                originalScreenBrightness = UIScreen.main.brightness
-                wasBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
-                UIDevice.current.isBatteryMonitoringEnabled = true
-                batteryLevel = UIDevice.current.batteryLevel
-                UIApplication.shared.isIdleTimerDisabled = keepScreenOn
-                setScreenBrightness()
-                pageSize = availablePageSize
-                loadCurrentChapter()
-                buildPages()
-            }
-            .onChange(of: availablePageSize) { _, newSize in
-                pageSize = newSize
-                buildPages()
-            }
-            .onChange(of: currentChapter) { _, _ in
-                loadCurrentChapter()
-                buildPages()
-            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .background(readerBackgroundColor.ignoresSafeArea())
+        .onTapGesture { (location: CGPoint) in
+            handlePageTap(at: location, width: width)
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 36).onEnded { value in
+            handlePageSwipe(value)
+        })
+        .simultaneousGesture(DragGesture(minimumDistance: 64).onEnded { value in
+            handleBookmarkPull(value)
+        })
+        .onAppear { prepareReader(availablePageSize: availablePageSize) }
+        .onChange(of: availablePageSize) { _, newSize in
+            pageSize = newSize
+            buildPages()
+        }
+        .onChange(of: currentChapter) { _, _ in
+            loadCurrentChapter()
+            buildPages()
+        }
+    }
+
+    private func withReaderNavigation(_ content: some View) -> some View {
+        content
             .navigationTitle(book.chapterTitles[safe: currentChapter] ?? book.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(readerBackgroundColor, for: .navigationBar)
             .toolbar(isShowingControls ? .visible : .hidden, for: .navigationBar)
             .toolbar(isShowingControls ? .visible : .hidden, for: .bottomBar)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        isShowingAddBookmark = true
-                    } label: {
-                        Image(systemName: hasCurrentBookmark ? "bookmark.fill" : "bookmark")
-                    }
-                    .accessibilityLabel(hasCurrentBookmark ? "已添加此处书签" : "添加书签")
+            .toolbar { readerToolbar }
+    }
 
-                    Menu {
-                        Button {
-                            isShowingContents = true
-                        } label: {
-                            Label("目录", systemImage: "list.bullet")
-                        }
-
-                        Button {
-                            isShowingBookmarks = true
-                        } label: {
-                            Label("书签", systemImage: "bookmark")
-                        }
-
-                        Button {
-                            isShowingSettings = true
-                        } label: {
-                            Label("阅读设置", systemImage: "slider.horizontal.3")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .accessibilityLabel("阅读菜单")
-                }
-
-                ToolbarItem(placement: .bottomBar) {
-                    HStack(spacing: 0) {
-                        Button {
-                            moveChapter(by: -1)
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .frame(width: 44, height: 42)
-                        }
-                        .disabled(currentChapter == 0)
-                        .accessibilityLabel("上一章")
-
-                        Spacer()
-
-                        Menu {
-                            Button {
-                                isShowingContents = true
-                            } label: {
-                                Label("目录", systemImage: "list.bullet")
-                            }
-
-                            Button {
-                                isShowingBookmarks = true
-                            } label: {
-                                Label("书签", systemImage: "bookmark")
-                            }
-
-                            Button {
-                                isShowingSettings = true
-                            } label: {
-                                Label("设置", systemImage: "slider.horizontal.3")
-                            }
-                        } label: {
-                            VStack(spacing: 3) {
-                                Text("\(currentChapter + 1) / \(max(book.chapterCount, 1))")
-                                    .font(.caption.monospacedDigit().weight(.medium))
-                                Text(book.chapterTitles[safe: currentChapter] ?? book.title)
-                                    .font(.caption2)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 42)
-                            .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("目录和阅读设置")
-
-                        Spacer()
-
-                        Button {
-                            moveChapter(by: 1)
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .frame(width: 44, height: 42)
-                        }
-                        .disabled(currentChapter >= book.chapterCount - 1)
-                        .accessibilityLabel("下一章")
-                    }
-                    .foregroundStyle(readerTextColor.opacity(0.8))
-                }
+    @ToolbarContentBuilder
+    private var readerToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button {
+                isShowingAddBookmark = true
+            } label: {
+                Image(systemName: hasCurrentBookmark ? "bookmark.fill" : "bookmark")
             }
+            .accessibilityLabel(hasCurrentBookmark ? "已添加此处书签" : "添加书签")
+
+            Menu {
+                Button {
+                    isShowingContents = true
+                } label: {
+                    Label("目录", systemImage: "list.bullet")
+                }
+
+                Button {
+                    isShowingBookmarks = true
+                } label: {
+                    Label("书签", systemImage: "bookmark")
+                }
+
+                Button {
+                    isShowingSettings = true
+                } label: {
+                    Label("阅读设置", systemImage: "slider.horizontal.3")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("阅读菜单")
+        }
+
+        ToolbarItem(placement: .bottomBar) {
+            HStack(spacing: 0) {
+                Button {
+                    moveChapter(by: -1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .frame(width: 44, height: 42)
+                }
+                .disabled(currentChapter == 0)
+                .accessibilityLabel("上一章")
+
+                Spacer()
+
+                Menu {
+                    Button {
+                        isShowingContents = true
+                    } label: {
+                        Label("目录", systemImage: "list.bullet")
+                    }
+
+                    Button {
+                        isShowingBookmarks = true
+                    } label: {
+                        Label("书签", systemImage: "bookmark")
+                    }
+
+                    Button {
+                        isShowingSettings = true
+                    } label: {
+                        Label("设置", systemImage: "slider.horizontal.3")
+                    }
+                } label: {
+                    VStack(spacing: 3) {
+                        Text("\(currentChapter + 1) / \(max(book.chapterCount, 1))")
+                            .font(.caption.monospacedDigit().weight(.medium))
+                        Text(book.chapterTitles[safe: currentChapter] ?? book.title)
+                            .font(.caption2)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("目录和阅读设置")
+
+                Spacer()
+
+                Button {
+                    moveChapter(by: 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .frame(width: 44, height: 42)
+                }
+                .disabled(currentChapter >= book.chapterCount - 1)
+                .accessibilityLabel("下一章")
+            }
+            .foregroundStyle(readerTextColor.opacity(0.8))
+        }
+    }
+
+    private func withReaderPresentations(_ content: some View) -> some View {
+        let sheets = content
             .sheet(isPresented: $isShowingContents) {
                 ContentsView(book: book, selectedChapter: currentChapter) { chapter in
                     show(position: ReadingPosition(chapter: chapter, paragraph: 0))
@@ -296,40 +286,54 @@ struct ReaderView: View {
                 }
             }
             .sheet(isPresented: $isShowingSettings) {
-                ReaderSettingsView(
-                    fontSize: $fontSize,
-                    fontStyleRawValue: $fontStyleRawValue,
-                    textColorHex: $textColorHex,
-                    backgroundColorHex: $backgroundColorHex,
-                    turnStyleRawValue: $turnStyleRawValue,
-                    brightness: $brightness,
-                    eyeProtection: $eyeProtection,
-                    themeRawValue: $themeRawValue,
-                    autoAdvanceInterval: $autoAdvanceInterval,
-                    isAutoReading: $isAutoReading,
-                    textLineSpacing: $textLineSpacing,
-                    paragraphSpacing: $paragraphSpacing,
-                    pageInset: $pageInset,
-                    keepScreenOn: $keepScreenOn,
-                    singleHandMode: $singleHandMode,
-                    showReadingStatus: $showReadingStatus,
-                    pullToAddBookmark: $pullToAddBookmark,
-                    nightTextColorHex: $nightTextColorHex,
-                    progressDisplayRawValue: $progressDisplayRawValue,
-                    showPhoneStatusBar: $showPhoneStatusBar,
-                    showContents: showContents
-                )
-                .presentationDetents([.fraction(0.72), .large])
-                .presentationDragIndicator(.visible)
+                readerSettingsSheet
             }
-            .alert("阅读器出错", isPresented: Binding(
-                get: { readerError != nil },
-                set: { if !$0 { readerError = nil } }
-            )) {
-                Button("好", role: .cancel) { readerError = nil }
-            } message: {
-                Text(readerError ?? "")
+        return sheets.alert("阅读器出错", isPresented: readerErrorIsPresented) {
+            Button("好", role: .cancel) { readerError = nil }
+        } message: {
+            Text(readerError ?? "")
+        }
+    }
+
+    private var readerSettingsSheet: some View {
+        ReaderSettingsView(
+            fontSize: $fontSize,
+            fontStyleRawValue: $fontStyleRawValue,
+            textColorHex: $textColorHex,
+            backgroundColorHex: $backgroundColorHex,
+            turnStyleRawValue: $turnStyleRawValue,
+            brightness: $brightness,
+            eyeProtection: $eyeProtection,
+            themeRawValue: $themeRawValue,
+            autoAdvanceInterval: $autoAdvanceInterval,
+            isAutoReading: $isAutoReading,
+            textLineSpacing: $textLineSpacing,
+            paragraphSpacing: $paragraphSpacing,
+            pageInset: $pageInset,
+            keepScreenOn: $keepScreenOn,
+            singleHandMode: $singleHandMode,
+            showReadingStatus: $showReadingStatus,
+            pullToAddBookmark: $pullToAddBookmark,
+            nightTextColorHex: $nightTextColorHex,
+            progressDisplayRawValue: $progressDisplayRawValue,
+            showPhoneStatusBar: $showPhoneStatusBar,
+            showContents: showContents
+        )
+        .presentationDetents([.fraction(0.72), .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var readerErrorIsPresented: Binding<Bool> {
+        Binding(
+            get: { readerError != nil },
+            set: { isPresented in
+                if !isPresented { readerError = nil }
             }
+        )
+    }
+
+    private func withReaderPreferences(_ content: some View, availablePageSize: CGSize) -> some View {
+        let display = content
             .onChange(of: brightness) { _, _ in setScreenBrightness() }
             .onChange(of: eyeProtection) { _, _ in setScreenBrightness() }
             .onChange(of: keepScreenOn) { _, enabled in
@@ -339,6 +343,7 @@ struct ReaderView: View {
                 isShowingControls = true
             }
             .statusBarHidden(!showPhoneStatusBar)
+        return display
             .onChange(of: themeRawValue) { _, _ in
                 syncBackgroundWithTheme()
                 buildPages()
@@ -354,16 +359,11 @@ struct ReaderView: View {
                 pageSize = availablePageSize
                 buildPages()
             }
-            .onChange(of: scenePhase) { _, newPhase in
-                if newPhase == .background {
-                    isAutoReading = false
-                    persistReadingPosition()
-                    restoreScreenBrightness()
-                } else if newPhase == .active {
-                    UIApplication.shared.isIdleTimerDisabled = keepScreenOn
-                    setScreenBrightness()
-                }
-            }
+    }
+
+    private func withReaderLifecycle(_ content: some View) -> some View {
+        content
+            .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
             .onDisappear(perform: cleanUpReaderState)
             .preferredColorScheme(theme == .dark ? .dark : .light)
             .onReceive(Timer.publish(every: autoAdvanceInterval, on: .main, in: .common).autoconnect()) { _ in
@@ -376,6 +376,62 @@ struct ReaderView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
                 batteryLevel = UIDevice.current.batteryLevel
             }
+    }
+
+    private func handlePageTap(at location: CGPoint, width: CGFloat) {
+        let isCenterTap = abs(location.x - width / 2) <= width * 0.26
+        if isCenterTap {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isShowingControls.toggle()
+            }
+        } else if singleHandMode {
+            movePage(by: 1)
+        } else if location.x < width * 0.24 {
+            movePage(by: -1)
+        } else if location.x > width * 0.76 {
+            movePage(by: 1)
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isShowingControls.toggle()
+            }
+        }
+    }
+
+    private func handlePageSwipe(_ value: DragGesture.Value) {
+        let horizontalTravel = abs(value.translation.width)
+        guard horizontalTravel > 72,
+              horizontalTravel > abs(value.translation.height) * 1.35 else { return }
+        isShowingControls = true
+        movePage(by: value.translation.width < 0 ? 1 : -1)
+    }
+
+    private func handleBookmarkPull(_ value: DragGesture.Value) {
+        guard pullToAddBookmark,
+              value.translation.height > 84,
+              value.translation.height > abs(value.translation.width) * 1.35 else { return }
+        addBookmark()
+    }
+
+    private func prepareReader(availablePageSize: CGSize) {
+        originalScreenBrightness = UIScreen.main.brightness
+        wasBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        batteryLevel = UIDevice.current.batteryLevel
+        UIApplication.shared.isIdleTimerDisabled = keepScreenOn
+        setScreenBrightness()
+        pageSize = availablePageSize
+        loadCurrentChapter()
+        buildPages()
+    }
+
+    private func handleScenePhase(_ newPhase: ScenePhase) {
+        if newPhase == .background {
+            isAutoReading = false
+            persistReadingPosition()
+            restoreScreenBrightness()
+        } else if newPhase == .active {
+            UIApplication.shared.isIdleTimerDisabled = keepScreenOn
+            setScreenBrightness()
         }
     }
 
