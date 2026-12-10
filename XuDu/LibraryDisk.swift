@@ -100,6 +100,22 @@ struct LibraryDisk: Sendable {
         return try JSONDecoder().decode([String].self, from: data)
     }
 
+    func loadBookmarks(for bookID: UUID) throws -> [ReadingBookmark] {
+        let url = bookmarksURL(for: bookID)
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        let data = try Data(contentsOf: url)
+        return try JSONDecoder().decode([ReadingBookmark].self, from: data)
+    }
+
+    func saveBookmarks(_ bookmarks: [ReadingBookmark], for bookID: UUID) throws {
+        try ensureRoot()
+        let bookFolder = root.appendingPathComponent("books", isDirectory: true)
+            .appendingPathComponent(bookID.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: bookFolder, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(bookmarks)
+        try data.write(to: bookmarksURL(for: bookID), options: .atomic)
+    }
+
     func delete(bookID: UUID) throws {
         let bookFolder = root
             .appendingPathComponent("books", isDirectory: true)
@@ -118,6 +134,12 @@ struct LibraryDisk: Sendable {
             throw error
         }
         return updatedBooks
+    }
+
+    private func bookmarksURL(for bookID: UUID) -> URL {
+        root.appendingPathComponent("books", isDirectory: true)
+            .appendingPathComponent(bookID.uuidString, isDirectory: true)
+            .appendingPathComponent("bookmarks.json")
     }
 
     private func ensureRoot() throws {

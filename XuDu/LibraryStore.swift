@@ -10,6 +10,7 @@ private struct BookImportResult: Sendable {
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published private(set) var books: [Book] = []
+    @Published private(set) var bookmarksByBook: [UUID: [ReadingBookmark]] = [:]
     @Published private(set) var isImporting = false
     @Published var errorMessage: String?
     @Published var statusMessage: String?
@@ -21,6 +22,9 @@ final class LibraryStore: ObservableObject {
         do {
             books = try disk.loadIndex()
             try disk.saveIndex(books)
+            for book in books {
+                bookmarksByBook[book.id] = (try? disk.loadBookmarks(for: book.id)) ?? []
+            }
         } catch {
             errorMessage = "书架读取失败：\(error.localizedDescription)"
         }
@@ -131,6 +135,7 @@ final class LibraryStore: ObservableObject {
     func delete(_ book: Book) {
         do {
             books = try disk.remove(book, from: books)
+            bookmarksByBook.removeValue(forKey: book.id)
         } catch {
             errorMessage = "删除失败：\(error.localizedDescription)"
         }
@@ -147,5 +152,32 @@ final class LibraryStore: ObservableObject {
         books[index].position = position
         books[index].lastOpenedAt = Date()
         try? disk.saveIndex(books)
+    }
+
+    func bookmarks(for bookID: UUID) -> [ReadingBookmark] {
+        bookmarksByBook[bookID] ?? []
+    }
+
+    func addBookmark(
+        at position: ReadingPosition,
+        excerpt: String,
+        for bookID: UUID
+    ) throws -> [ReadingBookmark] {
+        var updated = bookmarks(for: bookID)
+        if updated.contains(where: { $0.position == position }) {
+            return updated.sorted { $0.createdAt > $1.createdAt }
+        }
+
+        updated.append(ReadingBookmark(position: position, excerpt: excerpt))
+        updated.sort { $0.createdAt > $1.createdAt }
+        try disk.saveBookmarks(updated, for: bookID)
+        bookmarksByBook[bookID] = updated
+        return updated
+    }
+
+    func deleteBookmark(_ bookmarkID: UUID, for bookID: UUID) throws {
+        let updated = bookmarks(for: bookID).filter { $0.id != bookmarkID }
+        try disk.saveBookmarks(updated, for: bookID)
+        bookmarksByBook[bookID] = updated
     }
 }

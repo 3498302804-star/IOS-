@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="surface" x1="132" y1="72" x2="900" y2="968" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#23294B"/>
+      <stop offset=".52" stop-color="#171A35"/>
+      <stop offset="1" stop-color="#101326"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0" cy="0" r="1" gradientTransform="matrix(0 448 -448 0 566 460)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5A65D8" stop-opacity=".22"/>
+      <stop offset=".55" stop-color="#3B9FBE" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#3B9FBE" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arch" x1="320" y1="250" x2="709" y2="770" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C8C9FF" stop-opacity=".88"/>
+      <stop offset=".48" stop-color="#7F9BEA" stop-opacity=".78"/>
+      <stop offset="1" stop-color="#58C3C0" stop-opacity=".72"/>
+    </linearGradient>
+    <linearGradient id="ray" x1="413" y1="724" x2="631" y2="330" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#58D6BE"/>
+      <stop offset=".34" stop-color="#71BDEB"/>
+      <stop offset=".68" stop-color="#A493F2"/>
+      <stop offset="1" stop-color="#FFD0AF"/>
+    </linearGradient>
+    <linearGradient id="rayFill" x1="472" y1="697" x2="572" y2="355" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#58D6BE" stop-opacity="0"/>
+      <stop offset=".42" stop-color="#71BDEB" stop-opacity=".12"/>
+      <stop offset=".78" stop-color="#A493F2" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#FFD0AF" stop-opacity=".3"/>
+    </linearGradient>
+    <filter id="softGlow" x="306" y="274" width="414" height="475" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="19"/>
+    </filter>
+  </defs>
+
+  <rect width="1024" height="1024" rx="224" fill="url(#surface)"/>
+  <rect width="1024" height="1024" rx="224" fill="url(#halo)"/>
+  <rect x="34" y="34" width="956" height="956" rx="194" stroke="#A9B5F2" stroke-opacity=".24" stroke-width="2"/>
+
+  <!-- A quiet, offset threshold: open space held between two architectural curves. -->
+  <path d="M329 741V506C329 377 408 284 518 284C628 284 707 377 707 506V741" stroke="url(#arch)" stroke-opacity=".3" stroke-width="5" stroke-linecap="round"/>
+  <path d="M388 741V505C388 412 444 349 519 349C594 349 650 412 650 505V741" stroke="url(#arch)" stroke-width="9" stroke-linecap="round"/>
+
+  <!-- The light slips through the gap and bends gently into the open space. -->
+  <path d="M557 357C581 415 589 480 565 541C547 586 496 622 470 665C456 688 453 712 459 738L596 738C605 677 594 632 616 583C642 523 649 446 621 375C603 359 581 352 557 357Z" fill="url(#rayFill)"/>
+  <path d="M557 357C581 415 589 480 565 541C547 586 496 622 470 665C456 688 453 712 459 738" stroke="url(#ray)" stroke-width="10" stroke-linecap="round"/>
+  <path d="M621 375C644 431 646 497 625 552C605 603 595 646 601 690" stroke="#82C9D7" stroke-opacity=".64" stroke-width="4" stroke-linecap="round"/>
+
+  <circle cx="558" cy="344" r="8" fill="#FFF0DA"/>
+  <circle cx="558" cy="344" r="25" fill="#A493F2" fill-opacity=".3" filter="url(#softGlow)"/>
+  <path d="M430 784H610" stroke="#79C9D5" stroke-opacity=".5" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Subtle orbit lines add depth without crowding the central light. -->
+  <path d="M286 604C300 526 321 464 358 422" stroke="#8B9EEA" stroke-opacity=".26" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 13"/>
+  <path d="M663 311C714 355 741 411 753 481" stroke="#76C9D2" stroke-opacity=".25" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 13"/>
+  <path d="M302 671C360 811 481 856 623 823" stroke="#A493F2" stroke-opacity=".22" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Floating motes: small story-like fragments carried through the glow. -->
+  <circle cx="346" cy="361" r="7" fill="#7FD8D2" fill-opacity=".78"/>
+  <circle cx="346" cy="361" r="19" fill="#58D6BE" fill-opacity=".11"/>
+  <circle cx="686" cy="628" r="8" fill="#B6A4FF" fill-opacity=".8"/>
+  <circle cx="686" cy="628" r="21" fill="#A493F2" fill-opacity=".1"/>
+  <circle cx="389" cy="698" r="5" fill="#6FC8E4" fill-opacity=".76"/>
+  <circle cx="653" cy="433" r="5" fill="#FFD0AF" fill-opacity=".86"/>
+  <circle cx="731" cy="548" r="4" fill="#82D9CE" fill-opacity=".72"/>
+  <circle cx="324" cy="492" r="4" fill="#B4A9FF" fill-opacity=".72"/>
+
+  <!-- Tiny four-point glints echo a quiet night sky. -->
+  <path d="M350 294V318M338 306H362" stroke="#C4F1E9" stroke-opacity=".78" stroke-width="3" stroke-linecap="round"/>
+  <path d="M704 707V725M695 716H713" stroke="#FFD7BC" stroke-opacity=".72" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M302 747V761M295 754H309" stroke="#9BCBFF" stroke-opacity=".66" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- A few restrained points keep the negative space feeling alive. -->
+  <circle cx="401" cy="319" r="2.5" fill="#E3D9FF" fill-opacity=".8"/>
+  <circle cx="730" cy="367" r="2.5" fill="#A6E9E0" fill-opacity=".8"/>
+  <circle cx="711" cy="770" r="3" fill="#C4B4FF" fill-opacity=".72"/>
+  <circle cx="356" cy="805" r="2.5" fill="#84DCD4" fill-opacity=".74"/>
+
+  <!-- Constellation accents: varied starbursts and tiny distant stars. -->
+  <path d="M423 402C427 416 430 419 444 423C430 427 427 430 423 444C419 430 416 427 402 423C416 419 419 416 423 402Z" fill="#BDEFEA" fill-opacity=".92"/>
+  <path d="M684 334C687 344 690 347 700 350C690 353 687 356 684 366C681 356 678 353 668 350C678 347 681 344 684 334Z" fill="#E4D9FF" fill-opacity=".92"/>
+  <path d="M746 615C749 625 752 628 762 631C752 634 749 637 746 647C743 637 740 634 730 631C740 628 743 625 746 615Z" fill="#A8EAE3" fill-opacity=".9"/>
+  <path d="M350 582C352 589 354 591 361 593C354 595 352 597 350 604C348 597 346 595 339 593C346 591 348 589 350 582Z" fill="#D5C8FF" fill-opacity=".84"/>
+  <path d="M627 793C629 800 631 802 638 804C631 806 629 808 627 815C625 808 623 806 616 804C623 802 625 800 627 793Z" fill="#FFD7C5" fill-opacity=".82"/>
+
+  <circle cx="468" cy="305" r="3.5" fill="#FFF0CF"/>
+  <circle cx="743" cy="426" r="3" fill="#B9F3E9"/>
+  <circle cx="772" cy="508" r="2.5" fill="#D3CAFF"/>
+  <circle cx="713" cy="684" r="3.5" fill="#FFD6C2"/>
+  <circle cx="384" cy="620" r="2.5" fill="#A9DDFB"/>
+  <circle cx="399" cy="764" r="3" fill="#BDEFEA"/>
+  <circle cx="597" cy="292" r="2.5" fill="#FFF0CF"/>
+  <circle cx="315" cy="390" r="2.5" fill="#C7C5FF"/>
+  <circle cx="675" cy="823" r="2.5" fill="#C7C5FF"/>
+</svg>
