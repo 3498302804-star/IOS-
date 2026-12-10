@@ -364,13 +364,7 @@ struct ReaderView: View {
                     setScreenBrightness()
                 }
             }
-            .onDisappear {
-                isAutoReading = false
-                persistReadingPosition()
-                restoreScreenBrightness()
-                UIApplication.shared.isIdleTimerDisabled = false
-                UIDevice.current.isBatteryMonitoringEnabled = wasBatteryMonitoringEnabled
-            }
+            .onDisappear(perform: cleanUpReaderState)
             .preferredColorScheme(theme == .dark ? .dark : .light)
             .onReceive(Timer.publish(every: autoAdvanceInterval, on: .main, in: .common).autoconnect()) { _ in
                 guard isAutoReading else { return }
@@ -391,6 +385,14 @@ struct ReaderView: View {
                 $0.position.paragraph == currentParagraph &&
                 $0.position.offset == currentOffset
         }
+    }
+
+    private func cleanUpReaderState() {
+        isAutoReading = false
+        persistReadingPosition()
+        restoreScreenBrightness()
+        UIApplication.shared.isIdleTimerDisabled = false
+        UIDevice.current.isBatteryMonitoringEnabled = wasBatteryMonitoringEnabled
     }
 
     private var readingStatus: some View {

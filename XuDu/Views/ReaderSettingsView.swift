@@ -211,7 +211,7 @@ struct ReaderSettingsView: View {
                         .font(.caption2.weight(.semibold))
                 }
                 .font(.subheadline)
-                .frame(width: 94, minHeight: 46)
+                .frame(width: 94, height: 46)
                 .background(settingControlBackground)
                 .clipShape(Capsule())
             }
