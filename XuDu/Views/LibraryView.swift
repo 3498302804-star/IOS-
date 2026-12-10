@@ -1,21 +1,20 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 enum BookImportTypes {
-    static var allowed: [UTType] {
-        [
-            .item,
-            .text,
-            .plainText,
-            UTType(importedAs: "org.idpf.epub-container", conformingTo: .data)
-        ]
-    }
+    static let allowed: [UTType] = [
+        .item,
+        .text,
+        .plainText,
+        UTType(importedAs: "org.idpf.epub-container", conformingTo: .data)
+    ]
 }
 
 struct LibraryView: View {
     @ObservedObject var library: LibraryStore
 
-    @State private var isImporting = false
+    @State private var isShowingDocumentPicker = false
     @State private var pendingDeletion: Book?
     @State private var isShowingDeleteAlert = false
 
@@ -23,8 +22,8 @@ struct LibraryView: View {
         NavigationStack {
             Group {
                 if library.books.isEmpty {
-                    EmptyLibraryView {
-                        isImporting = true
+                    EmptyLibraryView(isImporting: library.isImporting) {
+                        isShowingDocumentPicker = true
                     }
                 } else {
                     List {
@@ -50,25 +49,14 @@ struct LibraryView: View {
             .navigationTitle("书架")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        isImporting = true
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .accessibilityLabel("导入小说")
+                    importButton
                 }
             }
-            .fileImporter(
-                isPresented: $isImporting,
-                allowedContentTypes: BookImportTypes.allowed,
-                allowsMultipleSelection: true
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    library.importBooks(from: urls)
-                case .failure(let error):
-                    guard (error as NSError).code != NSUserCancelledError else { return }
-                    library.errorMessage = "导入失败：\(error.localizedDescription)"
+            .sheet(isPresented: $isShowingDocumentPicker) {
+                FilePickerBridge(isPresented: $isShowingDocumentPicker) { urls in
+                    Task {
+                        await library.importBooks(from: urls, removeSourceFilesAfterImport: true)
+                    }
                 }
             }
             .confirmationDialog(
@@ -89,18 +77,80 @@ struct LibraryView: View {
                 Text("删除“\(pendingDeletion?.title ?? "")”及其本地阅读进度")
             }
             .alert(
-                "提示",
+                library.errorMessage == nil ? "导入完成" : "导入失败",
                 isPresented: Binding(
-                    get: { library.errorMessage != nil },
+                    get: { library.errorMessage != nil || library.statusMessage != nil },
                     set: { isPresented in
-                        if !isPresented { library.errorMessage = nil }
+                        if !isPresented {
+                            library.errorMessage = nil
+                            library.statusMessage = nil
+                        }
                     }
                 )
             ) {
-                Button("好", role: .cancel) { library.errorMessage = nil }
+                Button("好", role: .cancel) {
+                    library.errorMessage = nil
+                    library.statusMessage = nil
+                }
             } message: {
-                Text(library.errorMessage ?? "")
+                Text(library.errorMessage ?? library.statusMessage ?? "")
             }
+        }
+    }
+
+    private var importButton: some View {
+        Button {
+            isShowingDocumentPicker = true
+        } label: {
+            if library.isImporting {
+                ProgressView()
+            } else {
+                Image(systemName: "plus")
+            }
+        }
+        .disabled(library.isImporting)
+        .accessibilityLabel(library.isImporting ? "正在导入小说" : "导入小说")
+    }
+
+}
+
+private struct FilePickerBridge: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let onPick: ([URL]) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: BookImportTypes.allowed,
+            asCopy: true
+        )
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isPresented: $isPresented, onPick: onPick)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        @Binding var isPresented: Bool
+        let onPick: ([URL]) -> Void
+
+        init(isPresented: Binding<Bool>, onPick: @escaping ([URL]) -> Void) {
+            _isPresented = isPresented
+            self.onPick = onPick
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls)
+            isPresented = false
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            isPresented = false
         }
     }
 }
@@ -140,6 +190,7 @@ private struct BookRow: View {
 }
 
 private struct EmptyLibraryView: View {
+    let isImporting: Bool
     let importAction: () -> Void
 
     var body: some View {
@@ -148,8 +199,9 @@ private struct EmptyLibraryView: View {
         } description: {
             Text("从“文件”导入 TXT 或 EPUB 小说")
         } actions: {
-            Button("导入小说", action: importAction)
+            Button(isImporting ? "正在导入…" : "导入小说", action: importAction)
                 .buttonStyle(.borderedProminent)
+                .disabled(isImporting)
         }
     }
 }

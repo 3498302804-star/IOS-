@@ -8,7 +8,9 @@ struct XuDuApp: App {
         WindowGroup {
             LibraryView(library: library)
                 .onOpenURL { url in
-                    library.importOpenedFile(at: url)
+                    Task {
+                        await library.importOpenedFile(at: url)
+                    }
                 }
         }
     }

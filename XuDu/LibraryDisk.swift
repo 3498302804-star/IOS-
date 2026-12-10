@@ -1,6 +1,6 @@
 import Foundation
 
-struct LibraryDisk {
+struct LibraryDisk: Sendable {
     let root: URL
 
     init(root: URL) {

@@ -1,6 +1,6 @@
 import Foundation
 
-enum BookFormat: String, Codable, Hashable {
+enum BookFormat: String, Codable, Hashable, Sendable {
     case txt
     case epub
 
@@ -14,7 +14,7 @@ enum BookFormat: String, Codable, Hashable {
     }
 }
 
-struct ReadingPosition: Codable, Equatable {
+struct ReadingPosition: Codable, Equatable, Sendable {
     var chapter: Int
     var paragraph: Int
 
@@ -24,19 +24,19 @@ struct ReadingPosition: Codable, Equatable {
     }
 }
 
-struct BookChapter: Codable, Equatable {
+struct BookChapter: Codable, Equatable, Sendable {
     let title: String
     let paragraphs: [String]
 }
 
-struct ImportedBook {
+struct ImportedBook: Sendable {
     let title: String
     let author: String?
     let format: BookFormat
     let chapters: [BookChapter]
 }
 
-struct Book: Codable, Identifiable, Equatable {
+struct Book: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let title: String
     let author: String?

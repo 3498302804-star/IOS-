@@ -24,25 +24,55 @@ final class BookTests: XCTestCase {
         XCTAssertEqual(book.chapters.first?.paragraphs, ["𠀀"])
     }
 
-    func testGenericFilesIncludingTXTTypesAreAcceptedByImporterPicker() {
-        XCTAssertTrue(BookImportTypes.allowed.contains(UTType.item))
-        XCTAssertTrue(BookImportTypes.allowed.contains(UTType.text))
-        XCTAssertTrue(BookImportTypes.allowed.contains(UTType.plainText))
-    }
-
     @MainActor
-    func testOpenedTXTFileIsImportedIntoLibrary() throws {
+    func testOpenedTXTFileIsImportedIntoLibrary() async throws {
         let folder = try temporaryFolder()
         let url = folder.appendingPathComponent("从文件打开.txt")
         try "正文内容".write(to: url, atomically: true, encoding: .utf8)
         let library = LibraryStore(disk: LibraryDisk(root: folder.appendingPathComponent("书架")))
 
-        library.importOpenedFile(at: url)
+        await library.importOpenedFile(at: url)
 
         XCTAssertEqual(library.books.map(\.title), ["从文件打开"])
-        XCTAssertNil(library.errorMessage)
+        XCTAssertEqual(library.statusMessage, "导入完成，共加入 1 本小说")
+        XCTAssertFalse(library.isImporting)
         let bookID = try XCTUnwrap(library.books.first?.id)
         XCTAssertEqual(try library.chapter(for: bookID, index: 0), ["正文内容"])
+    }
+
+    @MainActor
+    func testPickedTXTFileIsCopiedIntoLibraryThenTemporaryCopyIsRemoved() async throws {
+        let folder = try temporaryFolder()
+        let url = folder.appendingPathComponent("文件选择器副本.txt")
+        try "可读正文".write(to: url, atomically: true, encoding: .utf8)
+        let library = LibraryStore(disk: LibraryDisk(root: folder.appendingPathComponent("书架")))
+
+        await library.importBooks(from: [url], removeSourceFilesAfterImport: true)
+
+        XCTAssertEqual(library.books.map(\.title), ["文件选择器副本"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        let bookID = try XCTUnwrap(library.books.first?.id)
+        XCTAssertEqual(try library.chapter(for: bookID, index: 0), ["可读正文"])
+    }
+
+    @MainActor
+    func testFailedImportReportsTheFilenameAndResetsLoadingState() async throws {
+        let folder = try temporaryFolder()
+        let url = folder.appendingPathComponent("不支持的文件.bin")
+        try Data([0x01]).write(to: url)
+        let library = LibraryStore(disk: LibraryDisk(root: folder.appendingPathComponent("书架")))
+
+        await library.importBooks(from: [url])
+
+        XCTAssertEqual(library.errorMessage, "不支持的文件.bin：暂不支持这种文件格式")
+        XCTAssertFalse(library.isImporting)
+    }
+
+    func testImportSelectionAcceptsCommonTextAndEPUBTypes() {
+        XCTAssertTrue(BookImportTypes.allowed.contains(UTType.item))
+        XCTAssertTrue(BookImportTypes.allowed.contains(.text))
+        XCTAssertTrue(BookImportTypes.allowed.contains(.plainText))
+        XCTAssertTrue(BookImportTypes.allowed.contains(UTType(importedAs: "org.idpf.epub-container", conformingTo: .data)))
     }
 
     func testTXTFindsHeadingsAndKeepsTextBeforeThem() throws {

@@ -1,10 +1,18 @@
 import Foundation
 import Combine
 
+private struct BookImportResult: Sendable {
+    let books: [Book]
+    let errorMessage: String?
+    let statusMessage: String?
+}
+
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published private(set) var books: [Book] = []
+    @Published private(set) var isImporting = false
     @Published var errorMessage: String?
+    @Published var statusMessage: String?
 
     let disk: LibraryDisk
 
@@ -18,7 +26,36 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func importBooks(from urls: [URL]) {
+    func importBooks(from urls: [URL], removeSourceFilesAfterImport: Bool = false) async {
+        guard !urls.isEmpty, !isImporting else { return }
+
+        isImporting = true
+        errorMessage = nil
+        statusMessage = nil
+
+        let targetDisk = disk
+        let existingBooks = books
+        let result = await Task.detached(priority: .userInitiated) {
+            Self.performImport(
+                from: urls,
+                removeSourceFilesAfterImport: removeSourceFilesAfterImport,
+                disk: targetDisk,
+                alongside: existingBooks
+            )
+        }.value
+
+        books = result.books
+        errorMessage = result.errorMessage
+        statusMessage = result.statusMessage
+        isImporting = false
+    }
+
+    private nonisolated static func performImport(
+        from urls: [URL],
+        removeSourceFilesAfterImport: Bool,
+        disk: LibraryDisk,
+        alongside existingBooks: [Book]
+    ) -> BookImportResult {
         var failures: [String] = []
         var importedBooks: [ImportedBook] = []
 
@@ -38,21 +75,57 @@ final class LibraryStore: ObservableObject {
         }
 
         guard !importedBooks.isEmpty else {
-            errorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
-            return
+            removeTemporaryCopies(
+                urls,
+                whenRequested: removeSourceFilesAfterImport,
+                recordingFailuresIn: &failures
+            )
+            return BookImportResult(
+                books: existingBooks,
+                errorMessage: failures.isEmpty ? nil : failures.joined(separator: "\n"),
+                statusMessage: nil
+            )
         }
 
+        var updatedBooks = existingBooks
+        var didStoreBooks = false
         do {
-            books = try disk.store(importedBooks, alongside: books)
+            updatedBooks = try disk.store(importedBooks, alongside: existingBooks)
+            didStoreBooks = true
         } catch {
             failures.append("书架保存失败：\(error.localizedDescription)")
         }
 
-        errorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
+        removeTemporaryCopies(
+            urls,
+            whenRequested: removeSourceFilesAfterImport && didStoreBooks,
+            recordingFailuresIn: &failures
+        )
+
+        return BookImportResult(
+            books: updatedBooks,
+            errorMessage: failures.isEmpty ? nil : failures.joined(separator: "\n"),
+            statusMessage: failures.isEmpty ? "导入完成，共加入 \(importedBooks.count) 本小说" : nil
+        )
     }
 
-    func importOpenedFile(at url: URL) {
-        importBooks(from: [url])
+    private nonisolated static func removeTemporaryCopies(
+        _ urls: [URL],
+        whenRequested: Bool,
+        recordingFailuresIn failures: inout [String]
+    ) {
+        guard whenRequested else { return }
+        for url in urls {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                failures.append("无法清理临时文件 \(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func importOpenedFile(at url: URL) async {
+        await importBooks(from: [url])
     }
 
     func delete(_ book: Book) {
