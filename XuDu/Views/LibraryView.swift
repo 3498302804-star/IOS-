@@ -1,18 +1,23 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum BookImportTypes {
+    static var allowed: [UTType] {
+        [
+            .item,
+            .text,
+            .plainText,
+            UTType(importedAs: "org.idpf.epub-container", conformingTo: .data)
+        ]
+    }
+}
+
 struct LibraryView: View {
     @ObservedObject var library: LibraryStore
 
     @State private var isImporting = false
     @State private var pendingDeletion: Book?
     @State private var isShowingDeleteAlert = false
-
-    private var supportedTypes: [UTType] {
-        var types = [UTType.plainText]
-        types.append(UTType(importedAs: "org.idpf.epub-container", conformingTo: .data))
-        return types
-    }
 
     var body: some View {
         NavigationStack {
@@ -55,7 +60,7 @@ struct LibraryView: View {
             }
             .fileImporter(
                 isPresented: $isImporting,
-                allowedContentTypes: supportedTypes,
+                allowedContentTypes: BookImportTypes.allowed,
                 allowsMultipleSelection: true
             ) { result in
                 switch result {

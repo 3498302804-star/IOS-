@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import UniformTypeIdentifiers
 import ZIPFoundation
 @testable import XuDu
 
@@ -21,6 +22,12 @@ final class BookTests: XCTestCase {
         let book = try BookImporter.read(url)
 
         XCTAssertEqual(book.chapters.first?.paragraphs, ["𠀀"])
+    }
+
+    func testGenericFilesIncludingTXTTypesAreAcceptedByImporterPicker() {
+        XCTAssertTrue(BookImportTypes.allowed.contains(UTType.item))
+        XCTAssertTrue(BookImportTypes.allowed.contains(UTType.text))
+        XCTAssertTrue(BookImportTypes.allowed.contains(UTType.plainText))
     }
 
     @MainActor
