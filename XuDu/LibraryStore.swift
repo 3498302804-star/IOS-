@@ -51,6 +51,10 @@ final class LibraryStore: ObservableObject {
         errorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
 
+    func importOpenedFile(at url: URL) {
+        importBooks(from: [url])
+    }
+
     func delete(_ book: Book) {
         do {
             books = try disk.remove(book, from: books)

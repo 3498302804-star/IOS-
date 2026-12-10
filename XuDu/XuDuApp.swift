@@ -7,6 +7,9 @@ struct XuDuApp: App {
     var body: some Scene {
         WindowGroup {
             LibraryView(library: library)
+                .onOpenURL { url in
+                    library.importOpenedFile(at: url)
+                }
         }
     }
 }

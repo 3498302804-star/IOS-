@@ -23,6 +23,21 @@ final class BookTests: XCTestCase {
         XCTAssertEqual(book.chapters.first?.paragraphs, ["𠀀"])
     }
 
+    @MainActor
+    func testOpenedTXTFileIsImportedIntoLibrary() throws {
+        let folder = try temporaryFolder()
+        let url = folder.appendingPathComponent("从文件打开.txt")
+        try "正文内容".write(to: url, atomically: true, encoding: .utf8)
+        let library = LibraryStore(disk: LibraryDisk(root: folder.appendingPathComponent("书架")))
+
+        library.importOpenedFile(at: url)
+
+        XCTAssertEqual(library.books.map(\.title), ["从文件打开"])
+        XCTAssertNil(library.errorMessage)
+        let bookID = try XCTUnwrap(library.books.first?.id)
+        XCTAssertEqual(try library.chapter(for: bookID, index: 0), ["正文内容"])
+    }
+
     func testTXTFindsHeadingsAndKeepsTextBeforeThem() throws {
         let url = try temporaryFolder().appendingPathComponent("短篇.txt")
         try "前言内容\r第一章 山雨\r\n出发。\n第2章 城门\n抵达。".write(to: url, atomically: true, encoding: .utf8)

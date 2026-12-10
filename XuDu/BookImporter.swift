@@ -27,14 +27,29 @@ enum BookImporterError: LocalizedError {
 
 enum BookImporter {
     static func read(_ url: URL) throws -> ImportedBook {
-        switch url.pathExtension.lowercased() {
-        case "txt":
-            return try readTXT(url)
-        case "epub":
-            return try readEPUB(url)
-        default:
-            throw BookImporterError.unsupportedFormat
+        var coordinationError: NSError?
+        var result: Result<ImportedBook, Error>?
+
+        NSFileCoordinator(filePresenter: nil).coordinate(
+            readingItemAt: url,
+            options: [],
+            error: &coordinationError
+        ) { coordinatedURL in
+            result = Result {
+                switch coordinatedURL.pathExtension.lowercased() {
+                case "txt":
+                    return try readTXT(coordinatedURL)
+                case "epub":
+                    return try readEPUB(coordinatedURL)
+                default:
+                    throw BookImporterError.unsupportedFormat
+                }
+            }
         }
+
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
     }
 
     private static func readTXT(_ url: URL) throws -> ImportedBook {
