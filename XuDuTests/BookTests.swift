@@ -146,10 +146,17 @@ final class BookTests: XCTestCase {
         XCTAssertNil(ReaderPageSwipe.direction(translation: CGSize(width: 96, height: 0), for: style.pageTurnAxis))
     }
 
-    func testHorizontalPageTurnIgnoresVerticalSwipes() {
+    func testHorizontalPageTurnMapsBothSwipeDirections() {
         XCTAssertEqual(
-            ReaderPageSwipe.direction(translation: CGSize(width: -96, height: 6), for: ReaderTurnStyle.slide.pageTurnAxis),
+            ReaderPageSwipe.direction(translation: CGSize(width: 96, height: 4), for: ReaderTurnStyle.slide.pageTurnAxis),
+            .backward
+        )
+        XCTAssertEqual(
+            ReaderPageSwipe.direction(translation: CGSize(width: -96, height: 4), for: ReaderTurnStyle.slide.pageTurnAxis),
             .forward
+        )
+        XCTAssertNil(
+            ReaderPageSwipe.direction(translation: CGSize(width: -71, height: 0), for: ReaderTurnStyle.slide.pageTurnAxis)
         )
         XCTAssertNil(
             ReaderPageSwipe.direction(translation: CGSize(width: 0, height: -96), for: ReaderTurnStyle.slide.pageTurnAxis)
@@ -304,25 +311,53 @@ final class BookTests: XCTestCase {
 
     func testReaderPaginationKeepsLongParagraphTextAndPageOffsets() {
         let paragraph = String(repeating: "山海", count: 300)
-        let pages = ReaderPagination.makePages(
+        let pages = ReaderPagination.makePages(input: ReaderPaginationInput(
             paragraphs: [paragraph],
-            chapter: 2,
-            size: CGSize(width: 140, height: 90),
-            font: .systemFont(ofSize: 14),
-            textColor: .label,
-            lineSpacing: 3,
-            paragraphSpacing: 8
-        )
+            configuration: ReaderPaginationConfiguration(
+                chapter: 2,
+                width: 140,
+                height: 90,
+                fontStyle: .system,
+                fontSize: 14,
+                textColor: ReaderColorComponents(red: 0.16, green: 0.15, blue: 0.13),
+                lineSpacing: 3,
+                paragraphSpacing: 8
+            )
+        ))
 
         XCTAssertGreaterThan(pages.count, 1)
-        XCTAssertEqual(pages.map { $0.text.string }.joined(), paragraph)
+        XCTAssertEqual(pages.map(\.text).joined(), paragraph)
         XCTAssertEqual(pages.first?.position, ReadingPosition(chapter: 2, paragraph: 0))
         XCTAssertEqual(
             pages.map(\.position.offset),
-            pages.map { $0.text.string.utf16.count }.reduce(into: [0]) { offsets, length in
+            pages.map(\.text.utf16.count).reduce(into: [0]) { offsets, length in
                 offsets.append((offsets.last ?? 0) + length)
             }.dropLast()
         )
+    }
+
+    func testReaderPaginationReturnsSendablePageTextAndPosition() {
+        let pages = ReaderPagination.makePages(input: ReaderPaginationInput(
+            paragraphs: ["第一段内容", "第二段内容"],
+            configuration: ReaderPaginationConfiguration(
+                chapter: 4,
+                width: 240,
+                height: 180,
+                fontStyle: .system,
+                fontSize: 15,
+                textColor: ReaderColorComponents(red: 0.1, green: 0.1, blue: 0.1),
+                lineSpacing: 2,
+                paragraphSpacing: 6
+            )
+        ))
+
+        XCTAssertEqual(pages.first?.text, "第一段内容\n第二段内容")
+        XCTAssertEqual(pages.first?.position, ReadingPosition(chapter: 4, paragraph: 0))
+    }
+
+    func testPagePaginationRejectsStaleLayoutGeneration() {
+        XCTAssertTrue(ReaderPagination.shouldApplyResult(generation: 12, currentGeneration: 12))
+        XCTAssertFalse(ReaderPagination.shouldApplyResult(generation: 11, currentGeneration: 12))
     }
 
     private func temporaryFolder() throws -> URL {

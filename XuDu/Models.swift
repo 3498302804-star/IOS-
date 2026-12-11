@@ -120,6 +120,62 @@ enum ReaderPageTurnDirection: Equatable, Sendable {
     case backward
 }
 
+struct ReaderColorComponents: Sendable {
+    let red: Double
+    let green: Double
+    let blue: Double
+    let alpha: Double
+
+    init(red: Double, green: Double, blue: Double, alpha: Double = 1) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+        self.alpha = alpha
+    }
+
+    init(color: Color) {
+        let components = UIColor(color).resolvedColor(with: .current)
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        if components.getRed(&red, green: &green, blue: &blue, alpha: &alpha) {
+            self.init(red: Double(red), green: Double(green), blue: Double(blue), alpha: Double(alpha))
+        } else {
+            self.init(red: 0.16, green: 0.15, blue: 0.13)
+        }
+    }
+}
+
+struct ReaderPaginationConfiguration: Sendable {
+    let chapter: Int
+    let width: Double
+    let height: Double
+    let fontStyle: ReaderFontStyle
+    let fontSize: Double
+    let textColor: ReaderColorComponents
+    let lineSpacing: Double
+    let paragraphSpacing: Double
+}
+
+struct ReaderPaginationInput: Sendable {
+    let paragraphs: [String]
+    let configuration: ReaderPaginationConfiguration
+}
+
+struct ReaderPaginationPage: Identifiable, Sendable {
+    let id: Int
+    let position: ReadingPosition
+    let text: String
+}
+
+struct PaginationResult: Sendable {
+    let generation: Int
+    let paragraphs: [String]
+    let pages: [ReaderPaginationPage]
+    let error: String?
+}
+
 enum ReaderPageSwipe {
     static let minimumDistance: CGFloat = 72
 

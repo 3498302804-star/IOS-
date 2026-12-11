@@ -6,6 +6,7 @@ struct ReaderView: View {
     @ObservedObject var library: LibraryStore
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("readerFontSize") private var fontSize = 20.0
     @AppStorage("readerFontStyle") private var fontStyleRawValue = ReaderFontStyle.serif.rawValue
     @AppStorage("readerTheme") private var themeRawValue = ReaderTheme.paper.rawValue
@@ -31,11 +32,13 @@ struct ReaderView: View {
     @State private var currentParagraph: Int
     @State private var currentOffset: Int
     @State private var currentPageIndex = 0
-    @State private var pages: [ReaderPage] = []
+    @State private var pages: [ReaderPaginationPage] = []
     @State private var pageSize = CGSize.zero
     @State private var isTurningForward = true
-    @State private var pendingChapterLandingAtEnd = false
+    @State private var isPaginating = false
+    @State private var paginationGeneration = 0
     @State private var pageLayoutUpdateTask: Task<Void, Never>?
+    @State private var paginationWorkerTask: Task<PaginationResult, Never>?
     @State private var readingPositionPersistenceTask: Task<Void, Never>?
     @State private var isShowingContents = false
     @State private var isShowingSettings = false
@@ -83,7 +86,7 @@ struct ReaderView: View {
     }
 
     private var pageLayoutKey: String {
-        "\(fontSize)|\(fontStyleRawValue)|\(themeRawValue)|\(textColorHex)|\(nightTextColorHex)|\(textLineSpacing)|\(paragraphSpacing)|\(pageInset)|\(showReadingStatus)"
+        "\(fontSize)|\(fontStyleRawValue)|\(themeRawValue)|\(textColorHex)|\(nightTextColorHex)|\(backgroundColorHex)|\(eyeProtection)|\(brightness)|\(textLineSpacing)|\(paragraphSpacing)|\(pageInset)|\(showReadingStatus)"
     }
 
     private var currentReadingPosition: ReadingPosition {
@@ -96,7 +99,30 @@ struct ReaderView: View {
 
     private var visiblePageIdentity: String {
         let page = pages[safe: currentPageIndex]
-        return "\(page?.position.chapter ?? currentChapter)-\(page?.id ?? currentPageIndex)"
+        return "\(page?.position.chapter ?? currentChapter)-\(currentPageIndex)"
+    }
+
+    private var visibleAttributedPage: ReaderPage? {
+        guard let page = pages[safe: currentPageIndex] else { return nil }
+        return ReaderPage(
+            id: currentPageIndex,
+            position: page.position,
+            text: NSAttributedString(
+                string: page.text,
+                attributes: [
+                    .font: fontStyle.uiFont(size: CGFloat(fontSize)),
+                    .foregroundColor: UIColor(readerTextColor),
+                    .paragraphStyle: readerParagraphStyle
+                ]
+            )
+        )
+    }
+
+    private var readerParagraphStyle: NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = CGFloat(fontSize * textLineSpacing)
+        style.paragraphSpacing = CGFloat(paragraphSpacing)
+        return style
     }
 
     private var progressDisplay: ReadingProgressDisplay {
@@ -137,16 +163,17 @@ struct ReaderView: View {
     private func readerPage(size: CGSize, availablePageSize: CGSize) -> some View {
         VStack(spacing: 0) {
             ZStack(alignment: .topLeading) {
-                if pages.indices.contains(currentPageIndex) {
-                    ReaderPageContent(page: pages[currentPageIndex])
+                if let visibleAttributedPage {
+                    ReaderPageContent(page: visibleAttributedPage)
                         .padding(.horizontal, pageInset)
                         .padding(.vertical, pageInset)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .id(visiblePageIdentity)
                         .transition(turnStyle.transition(isForward: isTurningForward))
-                } else {
+                } else if isPaginating {
                     ProgressView()
                         .tint(readerTextColor)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -169,24 +196,14 @@ struct ReaderView: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: ReaderPageSwipe.minimumDistance).onEnded(handlePageDrag)
         )
-        .onChange(of: pageLayoutKey) { _, _ in schedulePageLayoutUpdate() }
+        .onChange(of: pageLayoutKey) { _, _ in
+            schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000)
+        }
         .onAppear { prepareReader(availablePageSize: availablePageSize) }
         .onChange(of: availablePageSize) { _, newSize in
             guard newSize != pageSize else { return }
             pageSize = newSize
             schedulePageLayoutUpdate()
-        }
-        .onChange(of: currentChapter) { _, _ in
-            loadCurrentChapter()
-            buildPages()
-            guard pendingChapterLandingAtEnd else { return }
-            pendingChapterLandingAtEnd = false
-            guard let lastPage = pages.indices.last else {
-                persistReadingPosition()
-                return
-            }
-            currentPageIndex = lastPage
-            updatePosition(from: pages[lastPage].position)
         }
     }
 
@@ -194,44 +211,56 @@ struct ReaderView: View {
         content
             .navigationTitle(book.chapterTitles[safe: currentChapter] ?? book.title)
             .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(true)
             .toolbarBackground(readerBackgroundColor, for: .navigationBar)
-            .toolbar(isShowingControls ? .visible : .hidden, for: .navigationBar)
+            .toolbar(.visible, for: .navigationBar)
             .toolbar(isShowingControls ? .visible : .hidden, for: .bottomBar)
             .toolbar { readerToolbar }
     }
 
     @ToolbarContentBuilder
     private var readerToolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarTrailing) {
+        ToolbarItem(placement: .topBarLeading) {
             Button {
-                isShowingAddBookmark = true
+                dismiss()
             } label: {
-                Image(systemName: hasCurrentBookmark ? "bookmark.fill" : "bookmark")
+                Image(systemName: "chevron.left")
             }
-            .accessibilityLabel(hasCurrentBookmark ? "已添加此处书签" : "添加书签")
+            .accessibilityLabel("返回书架")
+        }
 
-            Menu {
+        if isShowingControls {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
-                    isShowingContents = true
+                    isShowingAddBookmark = true
                 } label: {
-                    Label("目录", systemImage: "list.bullet")
+                    Image(systemName: hasCurrentBookmark ? "bookmark.fill" : "bookmark")
                 }
+                .accessibilityLabel(hasCurrentBookmark ? "已添加此处书签" : "添加书签")
 
-                Button {
-                    isShowingBookmarks = true
-                } label: {
-                    Label("书签", systemImage: "bookmark")
-                }
+                Menu {
+                    Button {
+                        isShowingContents = true
+                    } label: {
+                        Label("目录", systemImage: "list.bullet")
+                    }
 
-                Button {
-                    isShowingSettings = true
+                    Button {
+                        isShowingBookmarks = true
+                    } label: {
+                        Label("书签", systemImage: "bookmark")
+                    }
+
+                    Button {
+                        isShowingSettings = true
+                    } label: {
+                        Label("阅读设置", systemImage: "slider.horizontal.3")
+                    }
                 } label: {
-                    Label("阅读设置", systemImage: "slider.horizontal.3")
+                    Image(systemName: "ellipsis.circle")
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+                .accessibilityLabel("阅读菜单")
             }
-            .accessibilityLabel("阅读菜单")
         }
 
         ToolbarItem(placement: .bottomBar) {
@@ -442,6 +471,7 @@ struct ReaderView: View {
     }
 
     private func handlePageDrag(_ value: DragGesture.Value) {
+        guard !isPaginating else { return }
         if pageAxis == .horizontal,
            pullToAddBookmark,
            value.startLocation.y <= 72,
@@ -467,8 +497,7 @@ struct ReaderView: View {
         UIApplication.shared.isIdleTimerDisabled = keepScreenOn
         setScreenBrightness()
         pageSize = availablePageSize
-        loadCurrentChapter()
-        buildPages()
+        schedulePageLayoutUpdate()
     }
 
     private func handleScenePhase(_ newPhase: ScenePhase) {
@@ -492,7 +521,10 @@ struct ReaderView: View {
 
     private func cleanUpReaderState() {
         isAutoReading = false
+        paginationGeneration &+= 1
+        isPaginating = false
         pageLayoutUpdateTask?.cancel()
+        paginationWorkerTask?.cancel()
         readingPositionPersistenceTask?.cancel()
         persistReadingPosition()
         restoreScreenBrightness()
@@ -528,21 +560,6 @@ struct ReaderView: View {
         library.books.first(where: { $0.id == book.id })?.progress ?? book.progress
     }
 
-    private func loadCurrentChapter() {
-        guard book.chapterCount > 0 else {
-            paragraphs = []
-            return
-        }
-
-        do {
-            paragraphs = try library.chapter(for: book.id, index: currentChapter)
-            currentParagraph = min(max(currentParagraph, 0), max(paragraphs.count - 1, 0))
-        } catch {
-            paragraphs = []
-            readerError = error.localizedDescription
-        }
-    }
-
     private func persistReadingPosition() {
         readingPositionPersistenceTask?.cancel()
         readingPositionPersistenceTask = nil
@@ -553,32 +570,44 @@ struct ReaderView: View {
         guard (0..<max(book.chapterCount, 1)).contains(position.chapter) else { return }
         isTurningForward = isForward(position)
         let sameChapter = position.chapter == currentChapter
+        if sameChapter {
+            guard !isPaginating else {
+                schedulePageLayoutUpdate(targetPosition: position)
+                return
+            }
+            withAnimation(turnStyle.animation) {
+                currentParagraph = max(position.paragraph, 0)
+                currentOffset = max(position.offset, 0)
+                currentPageIndex = pageIndex(for: position)
+            }
+            persistReadingPosition()
+            return
+        }
+
         withAnimation(turnStyle.animation) {
             currentChapter = position.chapter
             currentParagraph = max(position.paragraph, 0)
             currentOffset = max(position.offset, 0)
-            currentPageIndex = sameChapter ? pageIndex(for: position) : 0
+            currentPageIndex = 0
         }
-        persistReadingPosition()
+        schedulePageLayoutUpdate(targetPosition: position)
     }
 
     private func moveChapter(by offset: Int, openAtEnd: Bool = false) {
         let nextChapter = currentChapter + offset
         guard nextChapter >= 0, nextChapter < book.chapterCount else { return }
         isTurningForward = offset > 0
-        pendingChapterLandingAtEnd = openAtEnd
         withAnimation(turnStyle.animation) {
             currentParagraph = 0
             currentOffset = 0
             currentPageIndex = 0
             currentChapter = nextChapter
         }
-        if !openAtEnd {
-            persistReadingPosition()
-        }
+        schedulePageLayoutUpdate(shouldLandAtEnd: openAtEnd)
     }
 
     private func movePage(by offset: Int) {
+        guard !isPaginating else { return }
         let nextPage = currentPageIndex + offset
         if pages.indices.contains(nextPage) {
             isTurningForward = offset > 0
@@ -628,7 +657,7 @@ struct ReaderView: View {
     }
 
     private func addBookmark() {
-        guard !hasCurrentBookmark else {
+        guard !isPaginating, !hasCurrentBookmark else {
             isShowingAddBookmark = false
             return
         }
@@ -707,50 +736,150 @@ struct ReaderView: View {
         }
     }
 
-    private func schedulePageLayoutUpdate() {
+    private func schedulePageLayoutUpdate(
+        shouldLandAtEnd: Bool = false,
+        targetPosition: ReadingPosition? = nil,
+        debounceNanoseconds: UInt64 = 0
+    ) {
         pageLayoutUpdateTask?.cancel()
+        paginationWorkerTask?.cancel()
+        pageLayoutUpdateTask = nil
+        paginationWorkerTask = nil
+        paginationGeneration &+= 1
+        let generation = paginationGeneration
+        isPaginating = true
+        readerError = nil
+        pages = []
+        currentPageIndex = 0
+
+        guard book.chapterCount > 0, pageSize.width > 1, pageSize.height > 1 else {
+            isPaginating = false
+            paragraphs = []
+            readerError = book.chapterCount == 0 ? "这本书没有可阅读章节" : nil
+            persistReadingPosition()
+            return
+        }
+
+        let chapter = currentChapter
+        let bookID = book.id
+        let disk = library.disk
+        let configuration = ReaderPaginationConfiguration(
+            chapter: chapter,
+            width: Double(pageSize.width),
+            height: Double(pageSize.height),
+            fontStyle: fontStyle,
+            fontSize: fontSize,
+            textColor: ReaderColorComponents(color: readerTextColor),
+            lineSpacing: fontSize * textLineSpacing,
+            paragraphSpacing: paragraphSpacing
+        )
+        let savedPosition = targetPosition ?? currentReadingPosition
+
         pageLayoutUpdateTask = Task { @MainActor in
             do {
-                try await Task.sleep(for: .milliseconds(260))
+                if debounceNanoseconds > 0 {
+                    try await Task.sleep(nanoseconds: debounceNanoseconds)
+                }
+            } catch {
+                return
+            }
+            guard !Task.isCancelled,
+                  ReaderPagination.shouldApplyResult(generation: generation, currentGeneration: paginationGeneration) else { return }
+
+            startPaginationWorker(
+                configuration: configuration,
+                bookID: bookID,
+                disk: disk,
+                generation: generation,
+                savedPosition: savedPosition,
+                shouldLandAtEnd: shouldLandAtEnd
+            )
+        }
+    }
+
+    private func startPaginationWorker(
+        configuration: ReaderPaginationConfiguration,
+        bookID: UUID,
+        disk: LibraryDisk,
+        generation: Int,
+        savedPosition: ReadingPosition,
+        shouldLandAtEnd: Bool
+    ) {
+        paginationWorkerTask = Task.detached(priority: .userInitiated) {
+            do {
+                let chapterParagraphs = try disk.readChapter(bookID: bookID, index: configuration.chapter)
+                guard !Task.isCancelled else {
+                    return PaginationResult(generation: generation, paragraphs: [], pages: [], error: nil)
+                }
+                let pages = ReaderPagination.makePages(
+                    input: ReaderPaginationInput(paragraphs: chapterParagraphs, configuration: configuration)
+                )
+                guard !Task.isCancelled else {
+                    return PaginationResult(generation: generation, paragraphs: [], pages: [], error: nil)
+                }
+                return PaginationResult(generation: generation, paragraphs: chapterParagraphs, pages: pages, error: nil)
+            } catch {
+                return PaginationResult(generation: generation, paragraphs: [], pages: [], error: error.localizedDescription)
+            }
+        }
+
+        guard let workerTask = paginationWorkerTask else {
+            isPaginating = false
+            return
+        }
+        pageLayoutUpdateTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(80))
             } catch {
                 return
             }
             guard !Task.isCancelled else { return }
-            buildPages()
-        }
-    }
+            let result = await workerTask.value
+            guard !Task.isCancelled,
+                  ReaderPagination.shouldApplyResult(generation: generation, currentGeneration: paginationGeneration),
+                  ReaderPagination.shouldApplyResult(generation: result.generation, currentGeneration: paginationGeneration) else { return }
 
-    private func buildPages() {
-        pageLayoutUpdateTask?.cancel()
-        guard pageSize.width > 1, pageSize.height > 1, !paragraphs.isEmpty else {
-            pages = []
-            currentPageIndex = 0
-            return
-        }
+            pageLayoutUpdateTask = nil
+            paginationWorkerTask = nil
+            isPaginating = false
+            if let error = result.error {
+                paragraphs = []
+                pages = []
+                currentPageIndex = 0
+                readerError = error
+                return
+            }
 
-        let savedPosition = ReadingPosition(
-            chapter: currentChapter,
-            paragraph: currentParagraph,
-            offset: currentOffset
-        )
-        let pageFont = fontStyle.uiFont(size: CGFloat(fontSize))
-        let pageTextColor = UIColor(readerTextColor)
-        let pageLineSpacing = CGFloat(fontSize * textLineSpacing)
-        let pageParagraphSpacing = CGFloat(paragraphSpacing)
-        syncBackgroundWithTheme()
-        pages = ReaderPagination.makePages(
-            paragraphs: paragraphs,
-            chapter: currentChapter,
-            size: pageSize,
-            font: pageFont,
-            textColor: pageTextColor,
-            lineSpacing: pageLineSpacing,
-            paragraphSpacing: pageParagraphSpacing
-        )
-        currentPageIndex = pageIndex(for: savedPosition)
-        if let page = pages[safe: currentPageIndex] {
-            currentParagraph = page.position.paragraph
-            currentOffset = page.position.offset
+            if result.pages.isEmpty {
+                paragraphs = result.paragraphs
+                pages = []
+                currentPageIndex = 0
+                readerError = "此章节没有可显示的正文页面"
+                persistReadingPosition()
+                return
+            }
+
+            readingPositionPersistenceTask?.cancel()
+            readingPositionPersistenceTask = nil
+            paragraphs = result.paragraphs
+            pages = result.pages
+            syncBackgroundWithTheme()
+            guard !pages.isEmpty else {
+                currentPageIndex = 0
+                persistReadingPosition()
+                return
+            }
+
+            if shouldLandAtEnd {
+                currentPageIndex = pages.count - 1
+            } else {
+                currentPageIndex = pageIndex(for: savedPosition)
+            }
+            if let page = pages[safe: currentPageIndex] {
+                currentParagraph = page.position.paragraph
+                currentOffset = page.position.offset
+            }
+            persistReadingPosition()
         }
     }
 
@@ -767,20 +896,25 @@ struct ReaderPage: Identifiable {
 }
 
 enum ReaderPagination {
-    static func makePages(
-        paragraphs: [String],
-        chapter: Int,
-        size: CGSize,
-        font: UIFont,
-        textColor: UIColor,
-        lineSpacing: CGFloat,
-        paragraphSpacing: CGFloat
-    ) -> [ReaderPage] {
-        guard !paragraphs.isEmpty, size.width > 0, size.height > 0 else { return [] }
+    static func shouldApplyResult(generation: Int, currentGeneration: Int) -> Bool {
+        generation == currentGeneration
+    }
 
+    static func makePages(input: ReaderPaginationInput) -> [ReaderPaginationPage] {
+        let configuration = input.configuration
+        guard !input.paragraphs.isEmpty, configuration.width > 0, configuration.height > 0 else { return [] }
+
+        let font = configuration.fontStyle.uiFont(size: CGFloat(configuration.fontSize))
+        let textColor = UIColor(
+            red: CGFloat(configuration.textColor.red),
+            green: CGFloat(configuration.textColor.green),
+            blue: CGFloat(configuration.textColor.blue),
+            alpha: CGFloat(configuration.textColor.alpha)
+        )
+        let size = CGSize(width: CGFloat(configuration.width), height: CGFloat(configuration.height))
         let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.lineSpacing = lineSpacing
-        paragraphStyle.paragraphSpacing = paragraphSpacing
+        paragraphStyle.lineSpacing = CGFloat(configuration.lineSpacing)
+        paragraphStyle.paragraphSpacing = CGFloat(configuration.paragraphSpacing)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: textColor,
@@ -789,10 +923,10 @@ enum ReaderPagination {
 
         let textStorage = NSTextStorage()
         var paragraphRanges: [NSRange] = []
-        for (index, paragraph) in paragraphs.enumerated() {
+        for (index, paragraph) in input.paragraphs.enumerated() {
             paragraphRanges.append(NSRange(location: textStorage.length, length: (paragraph as NSString).length))
             textStorage.append(NSAttributedString(string: paragraph, attributes: attributes))
-            if index < paragraphs.count - 1 {
+            if index < input.paragraphs.count - 1 {
                 textStorage.append(NSAttributedString(string: "\n", attributes: attributes))
             }
         }
@@ -801,7 +935,7 @@ enum ReaderPagination {
         layoutManager.usesFontLeading = true
         textStorage.addLayoutManager(layoutManager)
 
-        var pages: [ReaderPage] = []
+        var pages: [ReaderPaginationPage] = []
         var nextCharacter = 0
         while nextCharacter < textStorage.length {
             let textContainer = NSTextContainer(size: size)
@@ -813,17 +947,17 @@ enum ReaderPagination {
                 forGlyphRange: glyphRange,
                 actualGlyphRange: nil
             )
-            guard characterRange.length > 0 else { break }
+            guard !Task.isCancelled, characterRange.length > 0 else { break }
 
             let firstParagraph = paragraphRanges.firstIndex { range in
                 NSMaxRange(range) > characterRange.location || range.location >= characterRange.location
             } ?? max(paragraphRanges.count - 1, 0)
             let range = paragraphRanges[firstParagraph]
             let offset = min(max(characterRange.location - range.location, 0), range.length)
-            pages.append(ReaderPage(
+            pages.append(ReaderPaginationPage(
                 id: pages.count,
-                position: ReadingPosition(chapter: chapter, paragraph: firstParagraph, offset: offset),
-                text: textStorage.attributedSubstring(from: characterRange)
+                position: ReadingPosition(chapter: input.chapter, paragraph: firstParagraph, offset: offset),
+                text: textStorage.attributedSubstring(from: characterRange).string
             ))
             nextCharacter = NSMaxRange(characterRange)
         }
