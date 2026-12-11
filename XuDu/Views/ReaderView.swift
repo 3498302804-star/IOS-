@@ -956,7 +956,7 @@ enum ReaderPagination {
             let offset = min(max(characterRange.location - range.location, 0), range.length)
             pages.append(ReaderPaginationPage(
                 id: pages.count,
-                position: ReadingPosition(chapter: input.chapter, paragraph: firstParagraph, offset: offset),
+                position: ReadingPosition(chapter: input.configuration.chapter, paragraph: firstParagraph, offset: offset),
                 text: textStorage.attributedSubstring(from: characterRange).string
             ))
             nextCharacter = NSMaxRange(characterRange)
