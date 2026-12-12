@@ -1,10 +1,10 @@
-# 阅读器双向翻页与后台分页实施计划
+# 序读阅读体验优化实施计划
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans。Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 让阅读页左缘右拖翻上一页、右缘左拖翻下一页，并避免章节读取和整章 TextKit 排版阻塞主线程。
+**Goal:** 完善序读连续阅读、章节定位、全书搜索与搜索返回，同时保留已修复的双向边缘翻页和流畅排版。
 
-**Architecture:** 保留现有 `NavigationStack`、`ReaderPage` 与按章分页模型。阅读器隐藏系统返回按钮并提供显式返回；分页输入在主线程快照后交给后台生成任务，使用代次标识阻止过期章节/布局结果覆盖当前状态。
+**Architecture:** 保留 `NavigationStack`、现有章节文件格式与 `ReadingPosition`。横向模式继续使用 TextKit 页面；上下模式显示一整章可滚动 `UITextView`。章节读取、排版和全书搜索在后台执行，通过 generation 丢弃过期结果。搜索命中使用段落及 UTF-16 偏移定位并高亮，当前阅读位置仅在内存中暂存，供“回到原阅读位置”恢复。
 
 **Tech Stack:** Swift 5、SwiftUI、UIKit/TextKit、XCTest、Xcode。
 
@@ -12,103 +12,138 @@
 
 ## Global Constraints
 
-- 仅修改序读主工程 `XuDu`，不改其他源码快照。
-- 左侧边缘向右拖为上一页；右侧边缘向左拖为下一页。
-- 阅读页保留显式返回书架按钮；系统侧滑返回不得抢占翻页。
-- 不改变垂直翻页映射、自动阅读或书签手势。
-- 分页计算在后台执行，只有匹配当前章节和布局代次的结果才可应用。
-- 不加入渐进分页或缓存淘汰机制。
+- 仅修改序读主工程 `XuDu`；不删除旧版本目录或 IPA。
+- 横向模式左缘右拖上一页、右缘左拖下一页；系统返回不抢手势，显式返回书架按钮常驻。
+- “上下”模式显示当前整章连续正文；自动阅读每个间隔滚动约 `0.85 * viewportHeight`，章末进入下一章。
+- 排版设置变化期间保留旧正文/页面，最新排版结果就绪后原子替换。
+- 添加书签入口始终显示清晰图标。
+- 目录打开自动滚到当前章节，显示章节编号、标题和当前段落进度。
+- 搜索当前书全章段落，大小写不敏感、连续子串匹配，结果按章节/段落顺序。
+- 搜索结果跳转后高亮命中词；首次跳转保存原阅读位置，并可反复返回该位置；返回后清除临时搜索状态。
+- 搜索、章节读取和排版只应用最新 generation 的后台结果。
+- 不实现跨书、模糊或拼音搜索；不改变磁盘书籍格式。
+- 旧源码清理单独进行，不属于本计划。
 
 ## Review Focus
 
-- 左/右相反方向拖动必须得到上一页/下一页映射；正交轴拖动不得误翻页。
-- 首章第一页反向拖动不能退出阅读页或越界；章节边界继续使用现有行为。
-- 快速切换字号/章节时，旧任务完成不能覆盖新章节或新布局。
-- 空章节、读取失败或没有有效分页时必须结束加载状态并显示错误/空态。
-- 阅读位置必须在重排和章节返回后仍映射到正确页，加载占位不能永久残留。
+- 中文、多行段落和 UTF-16 字符偏移在连续滚动、搜索跳转和恢复之间一致。
+- 正文重排等待期间旧内容保留，最新结果原子替换，过期结果不能覆盖或结束新任务的加载状态。
+- 手动滚动、自动阅读与章节末推进并发时只切换一次章节。
+- 空查询、空白查询、无匹配、多匹配和大小写不同的查询返回稳定结果。
+- 连续点击多个搜索结果仍返回首次搜索前的位置，不覆盖备份位置。
+- 目录跳章清除搜索高亮/返回状态，并从所选章节开头开始。
 
 ---
 
-### Task 1: 水平翻页方向回归
+### Task 1: 横向导航、稳定重排和常驻书签按钮
 
 **Files:**
+- Modify: `XuDu/Views/ReaderView.swift`
+- Modify: `XuDu/Models.swift`（仅在方向契约缺失时）
+- Test: `XuDuTests/BookTests.swift`
+
+**Interfaces:**
+- Uses existing `ReaderPageSwipe.direction(translation:for:)` and generation predicate.
+- Reader view retains current visible pages while a replacement generation is pending; toolbar bookmark action remains present while immersive controls are hidden.
+
+- [ ] **Step 1: 写回归测试**
+  - 左缘右拖的水平向量返回 `.backward`；右缘左拖返回 `.forward`。
+  - 竖向主导拖动及小于 72pt 的位移不触发横向翻页。
+  - 最新 generation 才允许提交；请求等待期间当前已提交页面仍为可展示状态。
+- [ ] **Step 2: 尝试 XCTest 验证 RED**
+  - Run: `xcodebuild test -project XuDu.xcodeproj -scheme XuDu -destination 'generic/platform=iOS Simulator'`
+  - 若无 Xcode，记录工具缺失，不伪称看见 RED。
+- [ ] **Step 3: 实现稳定重排和工具栏入口**
+  - 布局变更开始时不清空已显示页；后台页就绪后仅由当前 generation 替换。
+  - 书签按钮移出受 `isShowingControls` 条件控制的工具组，设置清晰的 bookmark SF Symbol 与无障碍标签。
+- [ ] **Step 4: 再次运行定向测试并核对导航**
+  - 确认横向方向契约及页集提交状态符合预期；系统返回仍由自定义返回按钮替代。
+
+### Task 2: 上下模式连续整章阅读
+
+**Files:**
+- Modify: `XuDu/Views/ReaderView.swift`
 - Modify: `XuDu/Models.swift`
 - Test: `XuDuTests/BookTests.swift`
 
 **Interfaces:**
-- Consumes: 现有 `ReaderPageSwipe.direction(translation:for:)`。
-- Produces: 现有接口对明确的横向正/负位移分别返回 `.backward` / `.forward`；阈值与正交轴过滤保持一致。
+- Consumes: `ReaderPaginationPage`、章节段落、`ReadingPosition`。
+- Produces: vertical mode `ReaderContinuousTextView`，输入为整章 attributed text 与高亮 ranges；滚动回调输出章节/段落/UTF-16 offset；可按该位置 programmatically scroll。
 
-- [ ] **Step 1: 增加方向测试**
-  - 增加 `testHorizontalSwipeRightMovesBackward`：`CGSize(width: 96, height: 4)` 对 `.horizontal` 期望 `.backward`。
-  - 增加 `testHorizontalSwipeLeftMovesForward`：`CGSize(width: -96, height: 4)` 对 `.horizontal` 期望 `.forward`。
-  - 增加边界断言：小于 72pt 的水平位移和垂直主导位移都返回 `nil`。
-- [ ] **Step 2: 运行测试确认方向行为**
-  - Run: `xcodebuild test -project XuDu.xcodeproj -scheme XuDu -destination 'generic/platform=iOS Simulator'`
-  - Expected: 两个方向映射通过；若已有断言未覆盖实际缺陷，检查手势与系统导航边界交互的集成验证，不以辅助函数测试替代设备测试。
-- [ ] **Step 3: 仅在测试揭示错误映射时修正辅助方向逻辑**
-  - 保持生产翻页映射：`.forward` 调 `movePage(by: 1)`，`.backward` 调 `movePage(by: -1)`。
-- [ ] **Step 4: 重跑方向测试**
-  - Expected: 上一页/下一页方向、阈值和正交轴过滤均通过。
+- [ ] **Step 1: 写位置映射测试**
+  - 纯函数把段落列表转换为段落范围及 UTF-16 全文；验证中文、多段换行、段首和段内偏移双向映射。
+  - 自动阅读距离为 viewport 的 85%；EOF 只触发一次下一章加载。
+- [ ] **Step 2: 运行定向 XCTest 验证 RED**
+  - Expected: 当前逐页 vertical 路径不提供连续文本位置映射。
+- [ ] **Step 3: 实现整章 UITextView 滚动视图**
+  - vertical 模式使用单个可滚动、不可编辑 UITextView 显示完整章节；非 vertical 保留现有分页视图。
+  - 保持字体、文字颜色、行/段间距、边距和背景一致。
+  - 滚动回调将 `contentOffset` 通过 TextKit 映射为 `ReadingPosition` 并走现有防抖持久化。
+- [ ] **Step 4: 实现跳转、恢复和自动阅读**
+  - 当前章加载/设置重排完成后定位到保存的段内偏移。
+  - 自动阅读按 `0.85 * viewportHeight` 平滑滚动；到章末一次性启动下一章；背景/暂停时停止并保存。
+- [ ] **Step 5: 运行连续阅读与边界测试**
+  - 验证段落完整、偏移往返、章节末唯一推进和设置后位置恢复。
 
-### Task 2: 阅读页接管边缘导航手势
-
-**Files:**
-- Modify: `XuDu/Views/ReaderView.swift`
-
-**Interfaces:**
-- Consumes: `@Environment(\.dismiss)` 和现有工具栏构建器。
-- Produces: 阅读页隐藏系统返回按钮，并在导航栏前导位置提供带“返回书架”无障碍标签的 dismiss 按钮。
-
-- [ ] **Step 1: 添加自定义返回按钮**
-  - 在 `ReaderView` 使用 `@Environment(\.dismiss)`；通过 `.navigationBarBackButtonHidden(true)` 隐藏系统边缘返回入口；在 `readerToolbar` 的 `.topBarLeading` 加入显式返回按钮。
-- [ ] **Step 2: 构建并检查导航接口**
-  - Run: `xcodebuild build -project XuDu.xcodeproj -scheme XuDu -destination 'generic/platform=iOS Simulator'`
-  - Expected: SwiftUI Toolbar 编译成功，书架 `NavigationLink` 结构不变。
-- [ ] **Step 3: 在 iPhone 上验证手势优先级**
-  - 左缘向右拖翻上一页且不退出阅读器；右缘向左拖翻下一页；点显式返回按钮回书架；第一页左缘拖动按现有章节边界规则停留/上一章，不触发系统返回。
-
-### Task 3: 后台生成章节分页并隔离过期结果
+### Task 3: 目录当前章定位
 
 **Files:**
 - Modify: `XuDu/Views/ReaderView.swift`
+- Modify: `XuDu/Models.swift`（仅当需要独立进度格式化函数）
 - Test: `XuDuTests/BookTests.swift`
 
 **Interfaces:**
-- Consumes: 现有 `ReaderPagination.makePages(paragraphs:chapter:size:font:textColor:lineSpacing:paragraphSpacing:) -> [ReaderPage]`。
-- Produces: `ReaderPaginationConfiguration` 与 `ReaderPaginationInput`（均为 Sendable 纯值），`ReaderPaginationPage`（纯文本与 `ReadingPosition`），后台任务代次标识及加载状态；仅当前代次可设置 `pages/currentPageIndex/currentParagraph/currentOffset`。
+- `ContentsView(book:selectedChapter:currentPosition:selectChapter:)` 接收当前阅读位置。
+- `ContentsRow` 展示章节序号、标题及仅当前章节显示的“第 N / M 段”。
 
-- [ ] **Step 1: 定义分页输入/结果的可测试边界**
-  - 为纯文本页范围与位置映射建立最小可测逻辑（新增 `ReaderPagination` 的 Sendable 输入快照/结果结构，或等价纯函数）；UIKit 的 TextKit 对象只在后台任务内部创建，不跨 actor 传递。
-- [ ] **Step 2: 先写失败测试**
-  - 测试跨多页长段落：生成页文本拼接后完整等于原文，页偏移单调且定位恢复到包含目标 offset 的页。
-  - 测试章节/布局代次：较旧代次的完成结果不得覆盖新代次的页集。
-  - 测试空正文/无有效页面时加载状态结束且页索引归零。
-- [ ] **Step 3: 运行测试确认 RED**
-  - Run: 定向运行 `XuDuTests` 中新增分页用例。
-  - Expected: 代次隔离或恢复行为在实现前至少一项按预期失败；若无法测试 Task 时序，则将代次比较抽成纯函数并测其可见提交判定。
-- [ ] **Step 4: 将章节读取与分页调度移出主线程**
-  - 在导航到新章节时立即取消旧分页任务、增加代次、设置加载状态；章节磁盘读取和 TextKit 排版在后台执行。
-  - 在尺寸/字号/字体/行距等布局变化时复用同一代次流程，保留当前 `ReadingPosition`，仅在最新任务返回后映射当前页。
-  - 回到主线程应用结果前比较代次及章节；丢弃旧结果。处理空页与错误分支，确保加载状态关闭。
-  - 阅读页显示加载指示器期间仍显示背景与工具栏，不让旧页误充新章节内容。
-- [ ] **Step 5: 运行定向测试确认 GREEN**
-  - Expected: RED 测例通过，旧代次无法覆盖最新页集，页文本与阅读位置保持正确。
-- [ ] **Step 6: 运行完整测试套件**
-  - Run: `xcodebuild test -project XuDu.xcodeproj -scheme XuDu -destination 'generic/platform=iOS Simulator'`
-  - Expected: 所有现有导入、持久化、分页和新增方向测试通过。
-- [ ] **Step 7: 验证设备交互与长章节流畅性**
-  - 在 iPhone 模拟器或真机打开长 TXT/EPUB，快速切章节、快速连翻、改字号后继续翻页；检查正文最终出现、旧章节内容不闪回、控件可响应、阅读位置可恢复。
+- [ ] **Step 1: 写进度文本测试**
+  - paragraph 为 4、当前章 20 段时显示“第 5 / 20 段”；空章节不越界。
+- [ ] **Step 2: 验证 RED**
+- [ ] **Step 3: 用 ScrollViewReader 定位选中章节**
+  - 每行 id 使用章节索引；sheet 出现后滚到 selectedChapter 并高亮当前行。
+  - 选择其他章节清除搜索临时状态，再由连续滚动/分页模式从章节开头进入。
+- [ ] **Step 4: 运行目录模型测试与静态检查**
 
-### Task 4: 最终检查与源码交付
+### Task 4: 全书搜索、命中高亮和返回原位置
 
 **Files:**
-- Inspect: 全部变更的 `XuDu` 源码与 `XuDuTests/BookTests.swift`
-- Deliver: 修复后的 `XuDu` 源码目录或压缩包
+- Create: `XuDu/BookSearch.swift`（若新增文件，需在 `project.pbxproj` app target Sources 注册）
+- Modify: `XuDu/Views/ReaderView.swift`
+- Modify: `XuDu/Models.swift`
+- Modify: `XuDu.xcodeproj/project.pbxproj`（仅创建新文件时）
+- Test: `XuDuTests/BookTests.swift`
 
-- [ ] **Step 1: 检查差异与项目状态**
-  - Run: `git status --short` 和 `git diff --check`（若目标目录无 Git 元数据，记录并改用基线逐文件比较）。
-- [ ] **Step 2: 对照设计检查范围**
-  - 确认导航、并发分页、过期任务、错误和空页处理符合设计，未改其他快照。
-- [ ] **Step 3: 交付源码**
-  - 将完整修复后的 `XuDu` 工程打包为独立 ZIP 并发送给用户；若缺少 Xcode，明确标注尚未完成 iOS 构建/设备验证。
+**Interfaces:**
+- `BookSearchResult: Identifiable, Sendable { id: UUID, position: ReadingPosition, excerpt: String, matchRanges: [Range<Int>] }`，`matchRanges` 为段内 UTF-16 ranges。
+- `BookSearch.search(query: String, chapters: [[String]]) -> [BookSearchResult]`。
+- Search sheet 由 `search(query:)` 的后台 Task 填充，选择结果回调接收 `BookSearchResult`。
+
+- [ ] **Step 1: 写搜索函数测试**
+  - 多章节、多段命中按原书顺序；重复命中范围完整；大小写不敏感；空白 query 返回空；中文连续 substring 命中 offset/range 精确。
+- [ ] **Step 2: 运行定向测试验证 RED**
+- [ ] **Step 3: 实现纯值搜索函数**
+  - 按字符边界构造 ranges，统一 UTF-16 坐标，excerpt 限定长度但 ranges 相对完整原段。
+- [ ] **Step 4: 新增搜索 sheet 与过期任务保护**
+  - 从阅读菜单打开；后台逐章用 `LibraryDisk.readChapter` 扫描；query generation 变化时丢弃旧结果；提供无结果、空查询和加载状态。
+- [ ] **Step 5: 命中跳转并可恢复原位置**
+  - 第一次选择结果前保存原 `ReadingPosition`；其后继续点其它结果不覆盖原位置。
+  - 更新当前章节/段落/offset，在 UITextView 中滚到命中字符并高亮；横向模式先异步生成页面，再滚到含该 offset 的页，并通过 TextKit/UITextView selection 或 attributed highlight 高亮命中。
+  - 显示“回到原阅读位置”；触发后恢复暂存位置，清空 backup 与搜索高亮。
+  - 手动目录跳章/用户继续翻阅时，按实现约定保留返回按钮直到显式返回；若用户开始普通阅读移动，记录设计裁定并测试。
+- [ ] **Step 6: 运行搜索单测**
+
+### Task 5: 最终检查与交付
+
+**Files:**
+- Modify: `README.md`
+- Inspect: 全部源文件、测试与 `project.pbxproj`
+- Deliver: `XuDu-1.7-edge-swipe-pagination-fix-clean.zip`（更新为最新完整源码包）
+
+- [ ] **Step 1: 运行完整 XCTest**
+  - `xcodebuild test -project XuDu.xcodeproj -scheme XuDu -destination 'generic/platform=iOS Simulator'`
+  - 若当前 Windows 没有 Xcode，记录无法运行，不宣称通过。
+- [ ] **Step 2: 静态检查**
+  - 检查 Swift 界面条件、Sendable/actor 边界、Xcode project 引用、冲突标记、ZIP 文件清单和压缩完整性。
+- [ ] **Step 3: iPhone 手动验证清单**
+  - 上下连续滚动/自动阅读/章末切换；设置中正文不闪白；书签图标可见；目录定位当前章；跨章搜索、命中高亮、返回原处、无匹配状态。
+- [ ] **Step 4: 更新 README 并重新打包发送完整源码**

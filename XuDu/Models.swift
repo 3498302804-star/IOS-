@@ -87,9 +87,7 @@ enum ReaderTurnStyle: String, CaseIterable, Identifiable {
     case vertical
     case none
 
-    var pageTurnAxis: ReaderPageAxis {
-        self == .vertical ? .vertical : .horizontal
-    }
+    var isContinuousReading: Bool { self == .vertical }
 
     var id: String { rawValue }
 
@@ -120,7 +118,7 @@ enum ReaderPageTurnDirection: Equatable, Sendable {
     case backward
 }
 
-struct ReaderColorComponents: Sendable {
+struct ReaderColorComponents: Equatable, Sendable {
     let red: Double
     let green: Double
     let blue: Double
@@ -163,9 +161,10 @@ struct ReaderPaginationInput: Sendable {
     let configuration: ReaderPaginationConfiguration
 }
 
-struct ReaderPaginationPage: Identifiable, Sendable {
+struct ReaderPaginationPage: Identifiable, Equatable, Sendable {
     let id: Int
     let position: ReadingPosition
+    let utf16Range: Range<Int>
     let text: String
 }
 
@@ -174,6 +173,195 @@ struct PaginationResult: Sendable {
     let paragraphs: [String]
     let pages: [ReaderPaginationPage]
     let error: String?
+}
+
+struct ReaderChapterLoadResult: Sendable {
+    let paragraphs: [String]?
+    let error: String?
+}
+
+struct BookSearchResult: Identifiable, Equatable, Sendable {
+    let id: String
+    let position: ReadingPosition
+    let chapterTitle: String
+    let excerpt: String
+    let matchLength: Int
+
+    func snippet(contextLength: Int = 36) -> BookSearchSnippet {
+        let source = excerpt as NSString
+        let boundedStart = min(max(position.offset, 0), source.length)
+        let boundedLength = min(max(matchLength, 0), source.length - boundedStart)
+        guard boundedLength > 0 else {
+            return BookSearchSnippet(text: excerpt, matchRange: 0..<0)
+        }
+
+        let match = source.rangeOfComposedCharacterSequences(
+            for: NSRange(location: boundedStart, length: boundedLength)
+        )
+        let context = max(contextLength, 0)
+        let proposedStart = max(match.location - context, 0)
+        let proposedEnd = min(NSMaxRange(match) + context, source.length)
+        let snippetRange = source.rangeOfComposedCharacterSequences(
+            for: NSRange(location: proposedStart, length: proposedEnd - proposedStart)
+        )
+        let prefix = snippetRange.location > 0 ? "…" : ""
+        let suffix = NSMaxRange(snippetRange) < source.length ? "…" : ""
+        let text = prefix + source.substring(with: snippetRange) + suffix
+        let matchStart = prefix.utf16.count + match.location - snippetRange.location
+        return BookSearchSnippet(
+            text: text,
+            matchRange: matchStart..<(matchStart + match.length)
+        )
+    }
+}
+
+struct BookSearchSnippet: Equatable, Sendable {
+    let text: String
+    let matchRange: Range<Int>
+}
+
+struct BookSearchBatch: Sendable {
+    let results: [BookSearchResult]
+    let error: String?
+}
+
+struct BookSearchInput: Sendable {
+    let query: String
+    let bookID: UUID
+    let chapterTitles: [String]
+}
+
+struct ReaderSearchHighlight: Equatable, Sendable {
+    let position: ReadingPosition
+    let length: Int
+
+    func range(in paragraphs: [String], visibleRange: Range<Int>) -> NSRange? {
+        guard length > 0 else { return nil }
+        let start = ReaderTextPositionMap.utf16Offset(for: position, paragraphs: paragraphs)
+        let documentLength = (ReaderTextPositionMap.documentText(paragraphs: paragraphs) as NSString).length
+        let boundedStart = min(max(start, 0), documentLength)
+        let matchRange = boundedStart..<min(boundedStart + length, documentLength)
+        let lowerBound = max(matchRange.lowerBound, visibleRange.lowerBound)
+        let upperBound = min(matchRange.upperBound, visibleRange.upperBound)
+        guard upperBound > lowerBound else { return nil }
+        return NSRange(location: lowerBound - visibleRange.lowerBound, length: upperBound - lowerBound)
+    }
+}
+
+struct ReaderSearchReturnState: Equatable {
+    private(set) var returnPosition: ReadingPosition?
+
+    mutating func beginSearch(from position: ReadingPosition) {
+        if returnPosition == nil {
+            returnPosition = position
+        }
+    }
+
+    mutating func takeReturnPosition() -> ReadingPosition? {
+        defer { returnPosition = nil }
+        return returnPosition
+    }
+}
+
+enum ReaderTextPositionMap {
+    static func documentText(paragraphs: [String]) -> String {
+        paragraphs.joined(separator: "\n")
+    }
+
+    static func utf16Offset(for position: ReadingPosition, paragraphs: [String]) -> Int {
+        let boundedParagraph = min(max(position.paragraph, 0), max(paragraphs.count - 1, 0))
+        let preceding = paragraphs.prefix(boundedParagraph)
+            .reduce(0) { $0 + ($1 as NSString).length + 1 }
+        let currentLength = paragraphs[safe: boundedParagraph].map { ($0 as NSString).length } ?? 0
+        return preceding + min(max(position.offset, 0), currentLength)
+    }
+
+    static func position(forUTF16Offset offset: Int, paragraphs: [String], chapter: Int) -> ReadingPosition {
+        guard !paragraphs.isEmpty else { return ReadingPosition(chapter: chapter) }
+        var remaining = max(offset, 0)
+        for (index, paragraph) in paragraphs.enumerated() {
+            let length = (paragraph as NSString).length
+            if remaining <= length {
+                return ReadingPosition(chapter: chapter, paragraph: index, offset: remaining)
+            }
+            if index < paragraphs.count - 1, remaining == length + 1 {
+                return ReadingPosition(chapter: chapter, paragraph: index + 1, offset: 0)
+            }
+            if index == paragraphs.count - 1 {
+                return ReadingPosition(chapter: chapter, paragraph: index, offset: length)
+            }
+            remaining -= length + 1
+        }
+        return ReadingPosition(chapter: chapter, paragraph: paragraphs.count - 1)
+    }
+}
+
+enum ReaderAutoScroll: Equatable {
+    case scroll(to: Double)
+    case chapterEnd
+
+    static func step(offset: Double, viewportHeight: Double, contentHeight: Double) -> ReaderAutoScroll? {
+        guard viewportHeight > 0, contentHeight > 0 else { return nil }
+        let maximumOffset = max(contentHeight - viewportHeight, 0)
+        let currentOffset = min(max(offset, 0), maximumOffset)
+        if maximumOffset <= 1, currentOffset <= 1 { return .chapterEnd }
+        guard currentOffset >= maximumOffset - 1 else {
+            return .scroll(to: min(currentOffset + viewportHeight * 0.85, maximumOffset))
+        }
+        return .chapterEnd
+    }
+}
+
+enum ReaderPageDisplay {
+    static func pages(
+        committed: [ReaderPaginationPage],
+        pending: [ReaderPaginationPage]?,
+        replacementIsReady: Bool
+    ) -> [ReaderPaginationPage] {
+        guard replacementIsReady, let pending, !pending.isEmpty else { return committed }
+        return pending
+    }
+}
+
+enum ReaderDirectoryProgress {
+    static func label(paragraph: Int, paragraphCount: Int) -> String? {
+        guard paragraphCount > 0 else { return nil }
+        return "第 \(min(max(paragraph + 1, 1), paragraphCount)) / \(paragraphCount) 段"
+    }
+}
+
+enum BookSearch {
+    static func search(query: String, chapters: [[String]], chapterTitles: [String]) -> [BookSearchResult] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines) as NSString
+        guard needle.length > 0 else { return [] }
+
+        var results: [BookSearchResult] = []
+        for (chapterIndex, paragraphs) in chapters.enumerated() {
+            for (paragraphIndex, paragraph) in paragraphs.enumerated() {
+                let source = paragraph as NSString
+                var searchOffset = 0
+                while searchOffset < source.length {
+                    let remaining = NSRange(location: searchOffset, length: source.length - searchOffset)
+                    let match = source.range(of: needle as String, options: [.caseInsensitive], range: remaining)
+                    guard match.location != NSNotFound, match.length > 0 else { break }
+                    let excerpt = paragraph
+                    results.append(BookSearchResult(
+                        id: "\(chapterIndex):\(paragraphIndex):\(match.location)",
+                        position: ReadingPosition(
+                            chapter: chapterIndex,
+                            paragraph: paragraphIndex,
+                            offset: match.location
+                        ),
+                        chapterTitle: chapterTitles[safe: chapterIndex] ?? "第 \(chapterIndex + 1) 章",
+                        excerpt: excerpt,
+                        matchLength: match.length
+                    ))
+                    searchOffset = match.location + 1
+                }
+            }
+        }
+        return results
+    }
 }
 
 enum ReaderPageSwipe {

@@ -131,35 +131,33 @@ final class BookTests: XCTestCase {
         )
     }
 
-    func testVerticalPageTurnUsesWholePageFlipAndRespectsSwipeDirection() {
-        let style = ReaderTurnStyle.vertical
+    func testOnlyVerticalStyleUsesContinuousReading() {
+        XCTAssertEqual(ReaderTurnStyle.allCases.filter(\.isContinuousReading), [.vertical])
+    }
 
-        XCTAssertEqual(style.pageTurnAxis, .vertical)
-        XCTAssertEqual(
-            ReaderPageSwipe.direction(translation: CGSize(width: 6, height: -96), for: style.pageTurnAxis),
-            .forward
-        )
-        XCTAssertEqual(
-            ReaderPageSwipe.direction(translation: CGSize(width: -6, height: 96), for: style.pageTurnAxis),
-            .backward
-        )
-        XCTAssertNil(ReaderPageSwipe.direction(translation: CGSize(width: 96, height: 0), for: style.pageTurnAxis))
+    func testContinuousAutoReadingStepsToChapterEndBeforeAdvancing() {
+        XCTAssertEqual(ReaderAutoScroll.step(offset: 0, viewportHeight: 600, contentHeight: 2_000), .scroll(to: 510))
+        XCTAssertEqual(ReaderAutoScroll.step(offset: 1_200, viewportHeight: 600, contentHeight: 2_000), .scroll(to: 1_400))
+        XCTAssertEqual(ReaderAutoScroll.step(offset: 1_400, viewportHeight: 600, contentHeight: 2_000), .chapterEnd)
+        XCTAssertEqual(ReaderAutoScroll.step(offset: 0, viewportHeight: 600, contentHeight: 400), .chapterEnd)
+        XCTAssertNil(ReaderAutoScroll.step(offset: 0, viewportHeight: 0, contentHeight: 2_000))
+        XCTAssertEqual(ReaderAutoScroll.step(offset: -100, viewportHeight: 600, contentHeight: 2_000), .scroll(to: 510))
     }
 
     func testHorizontalPageTurnMapsBothSwipeDirections() {
         XCTAssertEqual(
-            ReaderPageSwipe.direction(translation: CGSize(width: 96, height: 4), for: ReaderTurnStyle.slide.pageTurnAxis),
+            ReaderPageSwipe.direction(translation: CGSize(width: 96, height: 4), for: .horizontal),
             .backward
         )
         XCTAssertEqual(
-            ReaderPageSwipe.direction(translation: CGSize(width: -96, height: 4), for: ReaderTurnStyle.slide.pageTurnAxis),
+            ReaderPageSwipe.direction(translation: CGSize(width: -96, height: 4), for: .horizontal),
             .forward
         )
         XCTAssertNil(
-            ReaderPageSwipe.direction(translation: CGSize(width: -71, height: 0), for: ReaderTurnStyle.slide.pageTurnAxis)
+            ReaderPageSwipe.direction(translation: CGSize(width: -71, height: 0), for: .horizontal)
         )
         XCTAssertNil(
-            ReaderPageSwipe.direction(translation: CGSize(width: 0, height: -96), for: ReaderTurnStyle.slide.pageTurnAxis)
+            ReaderPageSwipe.direction(translation: CGSize(width: 0, height: -96), for: .horizontal)
         )
     }
 
@@ -309,55 +307,151 @@ final class BookTests: XCTestCase {
         )
     }
 
-    func testReaderPaginationKeepsLongParagraphTextAndPageOffsets() {
+    func testReaderPaginationKeepsLongParagraphTextAcrossPages() {
         let paragraph = String(repeating: "山海", count: 300)
-        let pages = ReaderPagination.makePages(input: ReaderPaginationInput(
-            paragraphs: [paragraph],
-            configuration: ReaderPaginationConfiguration(
-                chapter: 2,
-                width: 140,
-                height: 90,
-                fontStyle: .system,
-                fontSize: 14,
-                textColor: ReaderColorComponents(red: 0.16, green: 0.15, blue: 0.13),
-                lineSpacing: 3,
-                paragraphSpacing: 8
-            )
-        ))
+        let configuration = ReaderPaginationConfiguration(
+            chapter: 2,
+            width: 140,
+            height: 90,
+            fontStyle: .system,
+            fontSize: 14,
+            textColor: ReaderColorComponents(red: 0, green: 0, blue: 0),
+            lineSpacing: 3,
+            paragraphSpacing: 8
+        )
+
+        let pages = ReaderPagination.makePages(
+            input: ReaderPaginationInput(paragraphs: [paragraph], configuration: configuration)
+        )
 
         XCTAssertGreaterThan(pages.count, 1)
         XCTAssertEqual(pages.map(\.text).joined(), paragraph)
-        XCTAssertEqual(pages.first?.position, ReadingPosition(chapter: 2, paragraph: 0))
+        XCTAssertEqual(pages.dropFirst().first?.position.offset, pages[0].text.utf16.count)
+    }
+
+    func testPaginationOnlyAcceptsTheLatestGeneration() {
+        XCTAssertTrue(ReaderPagination.shouldApplyResult(generation: 3, currentGeneration: 3))
+        XCTAssertFalse(ReaderPagination.shouldApplyResult(generation: 2, currentGeneration: 3))
+    }
+
+    func testContinuousChapterLoadResultSeparatesContentFromReadFailure() {
+        XCTAssertEqual(ReaderChapterLoadResult(paragraphs: ["正文"], error: nil).paragraphs, ["正文"])
+        XCTAssertEqual(ReaderChapterLoadResult(paragraphs: nil, error: "读取失败").error, "读取失败")
+    }
+
+    func testContinuousPositionMappingUsesUTF16AcrossEmojiAndParagraphs() {
+        let paragraphs = ["甲😀乙", "第二段", "正文\n续行"]
+        XCTAssertEqual(ReaderTextPositionMap.documentText(paragraphs: paragraphs), "甲😀乙\n第二段\n正文\n续行")
         XCTAssertEqual(
-            pages.map(\.position.offset),
-            pages.map(\.text.utf16.count).reduce(into: [0]) { offsets, length in
-                offsets.append((offsets.last ?? 0) + length)
-            }.dropLast()
+            ReaderTextPositionMap.position(forUTF16Offset: 3, paragraphs: paragraphs, chapter: 2),
+            ReadingPosition(chapter: 2, paragraph: 0, offset: 3)
+        )
+        XCTAssertEqual(
+            ReaderTextPositionMap.position(forUTF16Offset: 4, paragraphs: paragraphs, chapter: 2),
+            ReadingPosition(chapter: 2, paragraph: 0, offset: 4)
+        )
+        XCTAssertEqual(
+            ReaderTextPositionMap.position(forUTF16Offset: 5, paragraphs: paragraphs, chapter: 2),
+            ReadingPosition(chapter: 2, paragraph: 1)
+        )
+        XCTAssertEqual(
+            ReaderTextPositionMap.utf16Offset(for: ReadingPosition(chapter: 2, paragraph: 1, offset: 2), paragraphs: paragraphs),
+            7
+        )
+        XCTAssertEqual(
+            ReaderTextPositionMap.position(forUTF16Offset: 13, paragraphs: paragraphs, chapter: 2),
+            ReadingPosition(chapter: 2, paragraph: 2, offset: 4)
+        )
+        XCTAssertEqual(
+            ReaderTextPositionMap.position(forUTF16Offset: 5, paragraphs: ["甲😀乙", "第二段"], chapter: 2),
+            ReadingPosition(chapter: 2, paragraph: 1, offset: 0)
         )
     }
 
-    func testReaderPaginationReturnsSendablePageTextAndPosition() {
-        let pages = ReaderPagination.makePages(input: ReaderPaginationInput(
-            paragraphs: ["第一段内容", "第二段内容"],
-            configuration: ReaderPaginationConfiguration(
-                chapter: 4,
-                width: 240,
-                height: 180,
-                fontStyle: .system,
-                fontSize: 15,
-                textColor: ReaderColorComponents(red: 0.1, green: 0.1, blue: 0.1),
-                lineSpacing: 2,
-                paragraphSpacing: 6
-            )
-        ))
+    func testBookSearchFindsCaseInsensitiveMatchesInBookOrder() {
+        let chapters = [["Apple apple", "😀APPLE"], ["中Apple文", "另一段"]]
+        let results = BookSearch.search(query: "apple", chapters: chapters, chapterTitles: ["第一章", "第二章"])
 
-        XCTAssertEqual(pages.first?.text, "第一段内容\n第二段内容")
-        XCTAssertEqual(pages.first?.position, ReadingPosition(chapter: 4, paragraph: 0))
+        XCTAssertEqual(results.map(\.position), [
+            ReadingPosition(chapter: 0, paragraph: 0, offset: 0),
+            ReadingPosition(chapter: 0, paragraph: 0, offset: 6),
+            ReadingPosition(chapter: 0, paragraph: 1, offset: 2),
+            ReadingPosition(chapter: 1, paragraph: 0, offset: 1)
+        ])
+        XCTAssertEqual(results.map(\.matchLength), [5, 5, 5, 5])
+        XCTAssertEqual(results.last?.chapterTitle, "第二章")
+        XCTAssertEqual(results.last?.excerpt, "中Apple文")
+        XCTAssertEqual(results[1].snippet().text, "Apple apple")
+        XCTAssertEqual(results[1].snippet().matchRange, 6..<11)
+        XCTAssertEqual(results[2].snippet().matchRange, 2..<7)
+        XCTAssertTrue(BookSearch.search(query: " \n\t", chapters: chapters, chapterTitles: []).isEmpty)
     }
 
-    func testPagePaginationRejectsStaleLayoutGeneration() {
-        XCTAssertTrue(ReaderPagination.shouldApplyResult(generation: 12, currentGeneration: 12))
-        XCTAssertFalse(ReaderPagination.shouldApplyResult(generation: 11, currentGeneration: 12))
+    func testSearchHighlightClipsTheMatchToTheVisibleTextRange() {
+        let paragraphs = ["甲😀", "北冥有鱼"]
+        let highlight = ReaderSearchHighlight(position: ReadingPosition(chapter: 1, paragraph: 1), length: 4)
+
+        XCTAssertEqual(highlight.range(in: paragraphs, visibleRange: 2..<6), NSRange(location: 2, length: 2))
+        XCTAssertEqual(highlight.range(in: paragraphs, visibleRange: 6..<8), NSRange(location: 0, length: 2))
+        XCTAssertNil(highlight.range(in: paragraphs, visibleRange: 0..<4))
+        XCTAssertNil(highlight.range(in: paragraphs, visibleRange: 8..<12))
+    }
+
+    func testReaderSearchReturnPositionPreservesFirstLocationUntilRestored() {
+        var state = ReaderSearchReturnState()
+        let original = ReadingPosition(chapter: 1, paragraph: 2, offset: 8)
+        state.beginSearch(from: original)
+        state.beginSearch(from: ReadingPosition(chapter: 4, paragraph: 0))
+
+        XCTAssertEqual(state.returnPosition, original)
+        XCTAssertEqual(state.takeReturnPosition(), original)
+        XCTAssertNil(state.returnPosition)
+    }
+
+    func testDirectoryProgressIsOneBasedAndHandlesEmptyChapter() {
+        XCTAssertEqual(ReaderDirectoryProgress.label(paragraph: 4, paragraphCount: 20), "第 5 / 20 段")
+        XCTAssertNil(ReaderDirectoryProgress.label(paragraph: 0, paragraphCount: 0))
+    }
+
+    func testReaderKeepsCommittedPagesUntilReplacementIsReady() {
+        let committed = [ReaderPaginationPage(
+            id: 0, position: ReadingPosition(chapter: 0), utf16Range: 0..<4, text: "当前正文"
+        )]
+        let replacement = [ReaderPaginationPage(
+            id: 0, position: ReadingPosition(chapter: 1), utf16Range: 0..<3, text: "新排版"
+        )]
+
+        XCTAssertEqual(
+            ReaderPageDisplay.pages(committed: committed, pending: replacement, replacementIsReady: false),
+            committed
+        )
+        XCTAssertEqual(
+            ReaderPageDisplay.pages(committed: committed, pending: replacement, replacementIsReady: true),
+            replacement
+        )
+    }
+
+    @MainActor
+    func testPageTurnContainerRetainsTextAcrossRapidUpdatesInEachStyle() {
+        for style in ReaderTurnStyle.allCases {
+            let container = ReaderPageTurnView.PageTurnContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            container.layoutIfNeeded()
+            for (sequence, text) in ["第一页", "第二页", "第三页"].enumerated() {
+                let page = ReaderPageTurnView(
+                    text: NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 20)]),
+                    backgroundColor: .white, pageInset: 24, turnSequence: sequence, style: style, isForward: true
+                )
+                container.display(page)
+                XCTAssertTrue(container.subviews.contains { ($0 as? UITextView)?.text == text }, style.title)
+                XCTAssertEqual(container.accessibilityLabel, text, style.title)
+            }
+            container.settleTurn()
+            XCTAssertEqual(container.subviews.count, 1, style.title)
+            XCTAssertEqual((container.subviews.first as? UITextView)?.text, "第三页", style.title)
+            XCTAssertEqual(container.subviews.first?.layer.anchorPoint, CGPoint(x: 0.5, y: 0.5), style.title)
+            XCTAssertEqual(container.subviews.first?.layer.position, CGPoint(x: 160, y: 240), style.title)
+            XCTAssertTrue(container.subviews.first?.layer.isDoubleSided ?? false, style.title)
+        }
     }
 
     private func temporaryFolder() throws -> URL {
