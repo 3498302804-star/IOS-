@@ -9,7 +9,6 @@ struct BookSearchView: View {
     let selectResult: (BookSearchResult) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var isQueryFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -49,7 +48,6 @@ struct BookSearchView: View {
             .navigationTitle("搜索整本书")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "输入关键词")
-            .searchFocused($isQueryFocused)
             .onChange(of: query) { _, _ in search() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -89,7 +87,7 @@ private struct SearchResultRow: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Text(highlightedExcerpt)
+            highlightedExcerpt
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(3)

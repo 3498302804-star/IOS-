@@ -49,7 +49,7 @@ struct ReaderContinuousTextView: UIViewRepresentable {
             context: context.coordinator,
             shouldRestorePosition: needsPositionRestore
         )
-        if documentChanged { context.coordinator.lastReportedPosition = nil }
+        if documentChanged { context.coordinator.resetReportedPosition() }
         context.coordinator.lastDocumentGeneration = documentGeneration
         context.coordinator.lastScrollGeneration = scrollGeneration
     }
@@ -129,6 +129,10 @@ struct ReaderContinuousTextView: UIViewRepresentable {
             self.parent = parent
             lastDocumentGeneration = parent.documentGeneration
             lastScrollGeneration = parent.scrollGeneration
+        }
+
+        func resetReportedPosition() {
+            lastReportedPosition = nil
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {

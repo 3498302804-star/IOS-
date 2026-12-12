@@ -1288,7 +1288,7 @@ struct ReaderView: View {
             paragraphs = result.paragraphs
             pages = result.pages
             pendingPages = nil
-            displayedChapter = chapter
+            displayedChapter = configuration.chapter
             retainedParagraphs = result.paragraphs
             currentParagraph = result.pages[currentPageIndex].position.paragraph
             currentOffset = result.pages[currentPageIndex].position.offset
