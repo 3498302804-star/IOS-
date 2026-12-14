@@ -66,6 +66,7 @@ struct ReaderView: View {
     @State private var isAutoReading = false
     @State private var autoScrollTask: Task<Void, Never>?
     @State private var scrollToPositionGeneration = 0
+    @State private var textRenderingGeneration = 0
     @State private var isShowingControls = true
     @State private var originalScreenBrightness: CGFloat?
     @State private var readerError: String?
@@ -235,7 +236,18 @@ struct ReaderView: View {
                         onPositionChange: updateContinuousPosition,
                         onViewReady: { view in continuousTextView = view },
                         documentGeneration: chapterRequestPending ? paginationGeneration : displayedChapter ?? -1,
-                        scrollGeneration: scrollToPositionGeneration
+                        scrollGeneration: scrollToPositionGeneration,
+                        renderKey: ReaderTextRenderKey(
+                            chapter: activeReaderChapter,
+                            renderGeneration: textRenderingGeneration,
+                            fontStyle: fontStyleRawValue,
+                            fontSize: fontSize,
+                            textColorHex: ReaderColors.hex(color: readerTextColor),
+                            lineSpacing: fontSize * textLineSpacing,
+                            paragraphSpacing: paragraphSpacing,
+                            pageInset: pageInset,
+                            highlight: searchHighlight?.position.chapter == activeReaderChapter ? searchHighlight : nil
+                        )
                     )
                     .id("continuous-\(activeReaderChapter)")
                 } else if isPaginating {
@@ -546,15 +558,38 @@ struct ReaderView: View {
 
     private func withReaderPreferences(_ content: some View) -> some View {
         let display = content
+            .onChange(of: fontSize) { _, _ in
+                textRenderingGeneration &+= 1
+                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
+            }
+            .onChange(of: fontStyleRawValue) { _, _ in
+                textRenderingGeneration &+= 1
+                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
+            }
+            .onChange(of: textColorHex) { _, _ in
+                textRenderingGeneration &+= 1
+                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
+            }
+            .onChange(of: nightTextColorHex) { _, _ in
+                textRenderingGeneration &+= 1
+                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
+            }
+            .onChange(of: textLineSpacing) { _, _ in
+                textRenderingGeneration &+= 1
+                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
+            }
+            .onChange(of: paragraphSpacing) { _, _ in
+                textRenderingGeneration &+= 1
+                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
+            }
+            .onChange(of: pageInset) { _, _ in textRenderingGeneration &+= 1 }
+            .onChange(of: searchHighlight) { _, _ in textRenderingGeneration &+= 1 }
+            .onChange(of: themeRawValue) { _, _ in textRenderingGeneration &+= 1 }
             .onChange(of: brightness) { _, _ in setScreenBrightness() }
             .onChange(of: eyeProtection) { _, _ in setScreenBrightness() }
-            .onChange(of: fontSize) { _, _ in schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            .onChange(of: fontStyleRawValue) { _, _ in schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            .onChange(of: textColorHex) { _, _ in schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            .onChange(of: nightTextColorHex) { _, _ in schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            .onChange(of: backgroundColorHex) { _, _ in schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            .onChange(of: textLineSpacing) { _, _ in schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            .onChange(of: paragraphSpacing) { _, _ in schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
+            .onChange(of: backgroundColorHex) { _, _ in
+                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
+            }
             .onChange(of: keepScreenOn) { _, enabled in
                 UIApplication.shared.isIdleTimerDisabled = enabled
             }
@@ -573,6 +608,7 @@ struct ReaderView: View {
         return display
             .onChange(of: themeRawValue) { _, _ in
                 syncBackgroundWithTheme()
+                textRenderingGeneration &+= 1
             }
     }
 
@@ -773,6 +809,7 @@ struct ReaderView: View {
         searchReturnState.beginSearch(from: currentReadingPosition)
         searchHighlight = ReaderSearchHighlight(position: result.position, length: result.matchLength)
         isTurningForward = isForward(result.position)
+        if result.position.chapter == currentChapter { textRenderingGeneration &+= 1 }
         show(position: result.position)
         isShowingBookSearch = false
     }
@@ -1177,6 +1214,7 @@ struct ReaderView: View {
                     paragraphs = chapterParagraphs
                     displayedChapter = chapter
                     retainedParagraphs = chapterParagraphs
+                    textRenderingGeneration &+= 1
                     let restoredOffset = savedPosition.paragraph == Int.max
                         ? (ReaderTextPositionMap.documentText(paragraphs: chapterParagraphs) as NSString).length
                         : ReaderTextPositionMap.utf16Offset(for: savedPosition, paragraphs: chapterParagraphs)

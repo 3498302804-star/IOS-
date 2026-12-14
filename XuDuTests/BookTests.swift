@@ -339,6 +339,89 @@ final class BookTests: XCTestCase {
         XCTAssertEqual(ReaderChapterLoadResult(paragraphs: nil, error: "读取失败").error, "读取失败")
     }
 
+    func testReaderTextRenderKeyChangesWhenRenderedContentOrStyleChanges() {
+        let base = ReaderTextRenderKey(
+            chapter: 1,
+            renderGeneration: 0,
+            fontStyle: "serif",
+            fontSize: 20,
+            textColorHex: "#292722",
+            lineSpacing: 9,
+            paragraphSpacing: 18,
+            pageInset: 24,
+            highlight: nil
+        )
+        let sameContent = ReaderTextRenderKey(
+            chapter: 1,
+            renderGeneration: 0,
+            fontStyle: "serif",
+            fontSize: 20,
+            textColorHex: "#292722",
+            lineSpacing: 9,
+            paragraphSpacing: 18,
+            pageInset: 24,
+            highlight: nil
+        )
+        let changedHighlight = ReaderTextRenderKey(
+            chapter: 1,
+            renderGeneration: 0,
+            fontStyle: "serif",
+            fontSize: 20,
+            textColorHex: "#292722",
+            lineSpacing: 9,
+            paragraphSpacing: 18,
+            pageInset: 24,
+            highlight: ReaderSearchHighlight(position: ReadingPosition(chapter: 1, paragraph: 1, offset: 2), length: 3)
+        )
+        let changedFont = ReaderTextRenderKey(
+            chapter: 1,
+            renderGeneration: 0,
+            fontStyle: "serif",
+            fontSize: 21,
+            textColorHex: "#292722",
+            lineSpacing: 9,
+            paragraphSpacing: 18,
+            pageInset: 24,
+            highlight: nil
+        )
+
+        XCTAssertEqual(base, sameContent)
+        XCTAssertNotEqual(base, changedHighlight)
+        XCTAssertNotEqual(base, changedFont)
+    }
+
+    func testScrollPositionCoalescerEmitsOnlyTheLatestPendingPosition() {
+        var coalescer = ReaderScrollPositionCoalescer(initialPosition: ReadingPosition(chapter: 0, paragraph: 0))
+        coalescer.enqueue(ReadingPosition(chapter: 0, paragraph: 0, offset: 1))
+        coalescer.enqueue(ReadingPosition(chapter: 0, paragraph: 0, offset: 12))
+        coalescer.enqueue(ReadingPosition(chapter: 0, paragraph: 1, offset: 4))
+
+        XCTAssertEqual(coalescer.takePending(), ReadingPosition(chapter: 0, paragraph: 1, offset: 4))
+        XCTAssertNil(coalescer.takePending())
+
+        coalescer.enqueue(ReadingPosition(chapter: 0, paragraph: 1, offset: 4))
+        XCTAssertNil(coalescer.takePending())
+    }
+
+    func testScrollPositionCoalescerDropsPendingPositionWhenScrollReturnsToLastEmission() {
+        let initial = ReadingPosition(chapter: 0, paragraph: 0, offset: 12)
+        var coalescer = ReaderScrollPositionCoalescer(initialPosition: initial)
+        coalescer.enqueue(ReadingPosition(chapter: 0, paragraph: 0, offset: 20))
+        coalescer.enqueue(initial)
+
+        XCTAssertNil(coalescer.takePending())
+    }
+
+    func testScrollPositionCoalescerResetsForANewDocument() {
+        var coalescer = ReaderScrollPositionCoalescer(initialPosition: ReadingPosition(chapter: 0, paragraph: 4))
+        coalescer.reset(to: ReadingPosition(chapter: 1, paragraph: 0))
+        coalescer.enqueue(ReadingPosition(chapter: 1, paragraph: 0))
+
+        XCTAssertNil(coalescer.takePending())
+        coalescer.enqueue(ReadingPosition(chapter: 1, paragraph: 1, offset: 2))
+        XCTAssertEqual(coalescer.takePending(), ReadingPosition(chapter: 1, paragraph: 1, offset: 2))
+    }
+
     func testContinuousPositionMappingUsesUTF16AcrossEmojiAndParagraphs() {
         let paragraphs = ["甲😀乙", "第二段", "正文\n续行"]
         XCTAssertEqual(ReaderTextPositionMap.documentText(paragraphs: paragraphs), "甲😀乙\n第二段\n正文\n续行")

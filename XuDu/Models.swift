@@ -296,6 +296,48 @@ enum ReaderTextPositionMap {
     }
 }
 
+struct ReaderTextRenderKey: Equatable {
+    let chapter: Int
+    let renderGeneration: Int
+    let fontStyle: String
+    let fontSize: Double
+    let textColorHex: String
+    let lineSpacing: Double
+    let paragraphSpacing: Double
+    let pageInset: Double
+    let highlight: ReaderSearchHighlight?
+}
+
+struct ReaderScrollPositionCoalescer {
+    private(set) var lastEmittedPosition: ReadingPosition
+    private var pendingPosition: ReadingPosition?
+
+    init(initialPosition: ReadingPosition) {
+        lastEmittedPosition = initialPosition
+    }
+
+    mutating func enqueue(_ position: ReadingPosition) {
+        guard position != pendingPosition else { return }
+        if position == lastEmittedPosition {
+            pendingPosition = nil
+        } else {
+            pendingPosition = position
+        }
+    }
+
+    mutating func takePending() -> ReadingPosition? {
+        guard let pendingPosition else { return nil }
+        self.pendingPosition = nil
+        lastEmittedPosition = pendingPosition
+        return pendingPosition
+    }
+
+    mutating func reset(to position: ReadingPosition) {
+        lastEmittedPosition = position
+        pendingPosition = nil
+    }
+}
+
 enum ReaderAutoScroll: Equatable {
     case scroll(to: Double)
     case chapterEnd
