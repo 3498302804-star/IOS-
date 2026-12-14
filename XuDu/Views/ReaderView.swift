@@ -557,39 +557,39 @@ struct ReaderView: View {
     }
 
     private func withReaderPreferences(_ content: some View) -> some View {
-        let display = content
-            .onChange(of: fontSize) { _, _ in
-                textRenderingGeneration &+= 1
-                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            }
-            .onChange(of: fontStyleRawValue) { _, _ in
-                textRenderingGeneration &+= 1
-                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            }
-            .onChange(of: textColorHex) { _, _ in
-                textRenderingGeneration &+= 1
-                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            }
-            .onChange(of: nightTextColorHex) { _, _ in
-                textRenderingGeneration &+= 1
-                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            }
-            .onChange(of: textLineSpacing) { _, _ in
-                textRenderingGeneration &+= 1
-                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            }
-            .onChange(of: paragraphSpacing) { _, _ in
-                textRenderingGeneration &+= 1
-                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            }
+        let typography = withReaderTypographyPreferences(content)
+        let appearance = withReaderAppearancePreferences(typography)
+        let behavior = withReaderBehaviorPreferences(appearance)
+        return behavior.statusBarHidden(!showPhoneStatusBar)
+    }
+
+    private func withReaderTypographyPreferences(_ content: some View) -> some View {
+        content
+            .onChange(of: fontSize) { _, _ in updateTextLayoutPreference() }
+            .onChange(of: fontStyleRawValue) { _, _ in updateTextLayoutPreference() }
+            .onChange(of: textColorHex) { _, _ in updateTextLayoutPreference() }
+            .onChange(of: nightTextColorHex) { _, _ in updateTextLayoutPreference() }
+            .onChange(of: textLineSpacing) { _, _ in updateTextLayoutPreference() }
+            .onChange(of: paragraphSpacing) { _, _ in updateTextLayoutPreference() }
             .onChange(of: pageInset) { _, _ in textRenderingGeneration &+= 1 }
             .onChange(of: searchHighlight) { _, _ in textRenderingGeneration &+= 1 }
-            .onChange(of: themeRawValue) { _, _ in textRenderingGeneration &+= 1 }
+    }
+
+    private func withReaderAppearancePreferences(_ content: some View) -> some View {
+        content
             .onChange(of: brightness) { _, _ in setScreenBrightness() }
             .onChange(of: eyeProtection) { _, _ in setScreenBrightness() }
             .onChange(of: backgroundColorHex) { _, _ in
                 if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
             }
+            .onChange(of: themeRawValue) { _, _ in
+                syncBackgroundWithTheme()
+                textRenderingGeneration &+= 1
+            }
+    }
+
+    private func withReaderBehaviorPreferences(_ content: some View) -> some View {
+        content
             .onChange(of: keepScreenOn) { _, enabled in
                 UIApplication.shared.isIdleTimerDisabled = enabled
             }
@@ -601,15 +601,14 @@ struct ReaderView: View {
                 if isAutoReading, isContinuousReading { startContinuousAutoReading() }
                 else { autoScrollTask?.cancel(); autoScrollTask = nil }
             }
-            .onChange(of: showReadingStatus) { _, _ in
-                isShowingControls = true
-            }
-            .statusBarHidden(!showPhoneStatusBar)
-        return display
-            .onChange(of: themeRawValue) { _, _ in
-                syncBackgroundWithTheme()
-                textRenderingGeneration &+= 1
-            }
+            .onChange(of: showReadingStatus) { _, _ in isShowingControls = true }
+    }
+
+    private func updateTextLayoutPreference() {
+        textRenderingGeneration &+= 1
+        if !isContinuousReading {
+            schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000)
+        }
     }
 
     private func withReaderLifecycle(_ content: some View) -> some View {
