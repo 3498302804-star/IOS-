@@ -23,6 +23,7 @@
 		A1000001000000000000000F /* ReaderPageTurnView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000001000000000000000F /* ReaderPageTurnView.swift */; };
 		A10000010000000000000010 /* ReaderContinuousTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000010000000000000010 /* ReaderContinuousTextView.swift */; };
 		A10000010000000000000011 /* BookSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000010000000000000011 /* BookSearchView.swift */; };
+		A10000010000000000000012 /* ScreenBrightnessController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000010000000000000012 /* ScreenBrightnessController.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -43,6 +44,7 @@
 		A2000001000000000000000F /* ReaderPageTurnView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderPageTurnView.swift; sourceTree = "<group>"; };
 		A20000010000000000000010 /* ReaderContinuousTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderContinuousTextView.swift; sourceTree = "<group>"; };
 		A20000010000000000000011 /* BookSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookSearchView.swift; sourceTree = "<group>"; };
+		A20000010000000000000012 /* ScreenBrightnessController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenBrightnessController.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -80,6 +82,7 @@
 			children = (
 				A20000010000000000000001 /* XuDuApp.swift */,
 				A20000010000000000000002 /* Models.swift */,
+				A20000010000000000000012 /* ScreenBrightnessController.swift */,
 				A20000010000000000000003 /* BookImporter.swift */,
 				A20000010000000000000004 /* LibraryDisk.swift */,
 				A20000010000000000000005 /* LibraryStore.swift */,
@@ -233,6 +236,7 @@
 				A1000001000000000000000F /* ReaderPageTurnView.swift in Sources */,
 				A10000010000000000000010 /* ReaderContinuousTextView.swift in Sources */,
 				A10000010000000000000011 /* BookSearchView.swift in Sources */,
+				A10000010000000000000012 /* ScreenBrightnessController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

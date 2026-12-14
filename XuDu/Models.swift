@@ -296,6 +296,39 @@ enum ReaderTextPositionMap {
     }
 }
 
+enum ScreenBrightnessPolicy {
+    static func target(brightness: Double, eyeProtection: Bool) -> Double {
+        let boundedBrightness = min(max(brightness, 0), 1)
+        return eyeProtection ? min(boundedBrightness, 0.68) : boundedBrightness
+    }
+
+    static func interpolate(from: Double, to: Double, progress: Double) -> Double {
+        let boundedProgress = min(max(progress, 0), 1)
+        let easedProgress = boundedProgress * boundedProgress * (3 - 2 * boundedProgress)
+        return from + (to - from) * easedProgress
+    }
+}
+
+struct ScreenBrightnessSession {
+    private(set) var originalBrightness: Double?
+
+    mutating func activate(currentBrightness: Double, target: Double) -> Double {
+        if originalBrightness == nil {
+            originalBrightness = min(max(currentBrightness, 0), 1)
+        }
+        return min(max(target, 0), 1)
+    }
+
+    mutating func updateTarget(_ target: Double) -> Double {
+        min(max(target, 0), 1)
+    }
+
+    mutating func deactivate() -> Double? {
+        defer { originalBrightness = nil }
+        return originalBrightness
+    }
+}
+
 struct ReaderTextRenderKey: Equatable {
     let chapter: Int
     let renderGeneration: Int

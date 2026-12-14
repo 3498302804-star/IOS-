@@ -14,6 +14,10 @@ enum BookImportTypes {
 struct LibraryView: View {
     @ObservedObject var library: LibraryStore
 
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("readerBrightness") private var readerBrightness = 0.75
+    @AppStorage("readerEyeProtection") private var readerEyeProtection = false
+    @StateObject private var brightnessController = ScreenBrightnessController()
     @State private var isShowingDocumentPicker = false
     @State private var pendingDeletion: Book?
     @State private var isShowingDeleteAlert = false
@@ -96,6 +100,29 @@ struct LibraryView: View {
                 Text(library.errorMessage ?? library.statusMessage ?? "")
             }
         }
+        .onAppear(perform: applyAppBrightness)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { applyAppBrightness() }
+            else { brightnessController.deactivate() }
+        }
+        .onChange(of: readerBrightness) { _, _ in updateAppBrightness() }
+        .onChange(of: readerEyeProtection) { _, _ in updateAppBrightness() }
+    }
+
+    private var targetBrightness: Double {
+        ScreenBrightnessPolicy.target(
+            brightness: readerBrightness,
+            eyeProtection: readerEyeProtection
+        )
+    }
+
+    private func applyAppBrightness() {
+        brightnessController.activate(target: targetBrightness)
+    }
+
+    private func updateAppBrightness() {
+        guard scenePhase == .active else { return }
+        brightnessController.updateTarget(targetBrightness)
     }
 
     private var importButton: some View {

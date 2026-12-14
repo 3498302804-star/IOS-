@@ -68,7 +68,6 @@ struct ReaderView: View {
     @State private var scrollToPositionGeneration = 0
     @State private var textRenderingGeneration = 0
     @State private var isShowingControls = true
-    @State private var originalScreenBrightness: CGFloat?
     @State private var readerError: String?
     @State private var currentTime = Date()
     @State private var batteryLevel: Float = -1
@@ -577,9 +576,7 @@ struct ReaderView: View {
 
     private func withReaderAppearancePreferences(_ content: some View) -> some View {
         content
-            .onChange(of: brightness) { _, _ in setScreenBrightness() }
-            .onChange(of: eyeProtection) { _, _ in setScreenBrightness() }
-            .onChange(of: backgroundColorHex) { _, _ in
+                .onChange(of: backgroundColorHex) { _, _ in
                 if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
             }
             .onChange(of: themeRawValue) { _, _ in
@@ -687,12 +684,10 @@ struct ReaderView: View {
     }
 
     private func prepareReader(availablePageSize: CGSize) {
-        originalScreenBrightness = UIScreen.main.brightness
         wasBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
         UIDevice.current.isBatteryMonitoringEnabled = true
         batteryLevel = UIDevice.current.batteryLevel
         UIApplication.shared.isIdleTimerDisabled = keepScreenOn
-        setScreenBrightness()
         pageSize = availablePageSize
         schedulePageLayoutUpdate()
     }
@@ -701,10 +696,8 @@ struct ReaderView: View {
         if newPhase == .background {
             isAutoReading = false
             persistReadingPosition()
-            restoreScreenBrightness()
         } else if newPhase == .active {
             UIApplication.shared.isIdleTimerDisabled = keepScreenOn
-            setScreenBrightness()
         }
     }
 
@@ -852,7 +845,6 @@ struct ReaderView: View {
         paginationWorkerTask?.cancel()
         readingPositionPersistenceTask?.cancel()
         persistReadingPosition()
-        restoreScreenBrightness()
         UIApplication.shared.isIdleTimerDisabled = false
         UIDevice.current.isBatteryMonitoringEnabled = wasBatteryMonitoringEnabled
     }
@@ -1036,17 +1028,6 @@ struct ReaderView: View {
         } catch {
             readerError = "删除书签失败：\(error.localizedDescription)"
         }
-    }
-
-    private func setScreenBrightness() {
-        guard scenePhase != .background else { return }
-        let target = eyeProtection ? min(brightness, 0.68) : brightness
-        UIScreen.main.brightness = CGFloat(target)
-    }
-
-    private func restoreScreenBrightness() {
-        guard let originalScreenBrightness else { return }
-        UIScreen.main.brightness = originalScreenBrightness
     }
 
     private func pageIndex(for position: ReadingPosition) -> Int {

@@ -76,6 +76,41 @@ final class BookTests: XCTestCase {
         XCTAssertTrue(BookImportTypes.allowed.contains(UTType(importedAs: "org.idpf.epub-container", conformingTo: .data)))
     }
 
+    func testScreenBrightnessTargetClampsValuesAndCapsEyeProtection() {
+        XCTAssertEqual(ScreenBrightnessPolicy.target(brightness: -0.2, eyeProtection: false), 0)
+        XCTAssertEqual(ScreenBrightnessPolicy.target(brightness: 1.4, eyeProtection: false), 1)
+        XCTAssertEqual(ScreenBrightnessPolicy.target(brightness: 0.9, eyeProtection: true), 0.68)
+        XCTAssertEqual(ScreenBrightnessPolicy.target(brightness: 0.9, eyeProtection: false), 0.9)
+    }
+
+    func testScreenBrightnessInterpolationIsBoundedAndSmooth() {
+        XCTAssertEqual(ScreenBrightnessPolicy.interpolate(from: 0.2, to: 0.8, progress: 0), 0.2)
+        XCTAssertEqual(ScreenBrightnessPolicy.interpolate(from: 0.2, to: 0.8, progress: 0.5), 0.5, accuracy: 0.000_001)
+        XCTAssertEqual(ScreenBrightnessPolicy.interpolate(from: 0.2, to: 0.8, progress: 1), 0.8)
+        XCTAssertEqual(ScreenBrightnessPolicy.interpolate(from: 0.2, to: 0.8, progress: -1), 0.2)
+        XCTAssertEqual(ScreenBrightnessPolicy.interpolate(from: 0.2, to: 0.8, progress: 2), 0.8)
+    }
+
+    func testScreenBrightnessSessionKeepsTheOriginalValueAcrossTargetUpdates() {
+        var session = ScreenBrightnessSession()
+        XCTAssertEqual(session.activate(currentBrightness: 0.31, target: 0.75), 0.75)
+        XCTAssertEqual(session.originalBrightness, 0.31)
+        XCTAssertEqual(session.activate(currentBrightness: 0.55, target: 0.7), 0.7)
+        XCTAssertEqual(session.originalBrightness, 0.31)
+        XCTAssertEqual(session.updateTarget(0.6), 0.6)
+        XCTAssertEqual(session.originalBrightness, 0.31)
+        XCTAssertEqual(session.deactivate(), 0.31)
+        XCTAssertNil(session.originalBrightness)
+    }
+
+    func testScreenBrightnessSessionReactivationCapturesTheNewSystemValue() {
+        var session = ScreenBrightnessSession()
+        _ = session.activate(currentBrightness: 0.3, target: 0.8)
+        _ = session.deactivate()
+        XCTAssertEqual(session.activate(currentBrightness: 0.42, target: 0.7), 0.7)
+        XCTAssertEqual(session.originalBrightness, 0.42)
+    }
+
     func testReaderFontStylesUseDistinctFontsAtTheRequestedSize() {
         let fonts = ReaderFontStyle.allCases.map { $0.uiFont(size: 23) }
 
