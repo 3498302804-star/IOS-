@@ -75,14 +75,18 @@ struct ReaderPageTurnView: UIViewRepresentable {
             backgroundColor = input.backgroundColor
             accessibilityLabel = input.text.string
 
-            if sequenceChanged, textChanged, input.style != .none, input.style != .vertical,
-               !UIAccessibility.isReduceMotionEnabled, bounds.width > 1, bounds.height > 1,
+            let animation = input.style.animation(
+                isForward: input.isForward,
+                reduceMotion: UIAccessibility.isReduceMotionEnabled
+            )
+            if sequenceChanged, textChanged, animation.kind != .none,
+               bounds.width > 1, bounds.height > 1,
                let oldPage = currentPage {
                 let newPage = makePage()
                 prepare(newPage, text: input.text, color: input.backgroundColor)
                 addSubview(newPage)
                 currentPage = newPage
-                animateTurn(from: oldPage, to: newPage, style: input.style, isForward: input.isForward)
+                animateTurn(from: oldPage, to: newPage, animation: animation)
             } else {
                 let page = currentPage ?? makePage()
                 prepare(page, text: input.text, color: input.backgroundColor)
@@ -120,35 +124,49 @@ struct ReaderPageTurnView: UIViewRepresentable {
             }
         }
 
-        private func animateTurn(from oldPage: UITextView, to newPage: UITextView, style: ReaderTurnStyle, isForward: Bool) {
+        private func animateTurn(from oldPage: UITextView, to newPage: UITextView, animation: ReaderTurnAnimation) {
             outgoingPage = oldPage
-            let direction: CGFloat = isForward ? 1 : -1
+            let direction: CGFloat = animation.direction == .forward ? 1 : -1
             let distance = bounds.width * direction
-            let duration: TimeInterval = style == .pageCurl ? 0.46 : 0.32
-            let pageAnimator = UIViewPropertyAnimator(duration: duration, curve: .easeInOut)
+            let pageAnimator = UIViewPropertyAnimator(duration: animation.duration, curve: .easeInOut)
 
-            switch style {
+            switch animation.kind {
             case .pageCurl:
-                // 新页先铺在下方，再转动旧页，转动期间始终有正文承接。
+                // 背页先铺底，翻页时始终有正文承接，并用阴影加强页缘深度。
                 sendSubviewToBack(newPage)
-                oldPage.layer.anchorPoint = CGPoint(x: isForward ? 0 : 1, y: 0.5)
-                oldPage.layer.position = CGPoint(x: isForward ? bounds.minX : bounds.maxX, y: bounds.midY)
+                oldPage.layer.anchorPoint = CGPoint(x: animation.direction == .forward ? 0 : 1, y: 0.5)
+                oldPage.layer.position = CGPoint(
+                    x: animation.direction == .forward ? bounds.minX : bounds.maxX,
+                    y: bounds.midY
+                )
                 oldPage.layer.isDoubleSided = false
+                oldPage.layer.shadowColor = UIColor.black.cgColor
+                oldPage.layer.shadowRadius = 14
+                oldPage.layer.shadowOffset = CGSize(width: animation.direction == .forward ? 8 : -8, height: 0)
                 var perspective = CATransform3DIdentity
-                perspective.m34 = -1 / max(bounds.width * 3, 1)
-                let rotation: CGFloat = isForward ? -.pi / 2 : .pi / 2
+                perspective.m34 = -1 / max(bounds.width * 2.2, 1)
+                let rotation: CGFloat = animation.direction == .forward ? -.pi * 0.92 : .pi * 0.92
                 let folded = CATransform3DRotate(perspective, rotation, 0, 1, 0)
-                pageAnimator.addAnimations { oldPage.layer.transform = folded }
+                pageAnimator.addAnimations {
+                    oldPage.layer.transform = folded
+                    oldPage.layer.shadowOpacity = 0.38
+                }
             case .cover:
                 newPage.transform = CGAffineTransform(translationX: distance, y: 0)
-                pageAnimator.addAnimations { newPage.transform = .identity }
+                newPage.layer.shadowColor = UIColor.black.cgColor
+                newPage.layer.shadowRadius = 16
+                newPage.layer.shadowOffset = CGSize(width: animation.direction == .forward ? -8 : 8, height: 0)
+                pageAnimator.addAnimations {
+                    newPage.transform = .identity
+                    newPage.layer.shadowOpacity = 0.3
+                }
             case .slide:
                 newPage.transform = CGAffineTransform(translationX: distance, y: 0)
                 pageAnimator.addAnimations {
                     oldPage.transform = CGAffineTransform(translationX: -distance, y: 0)
                     newPage.transform = .identity
                 }
-            case .vertical, .none:
+            case .none:
                 settleTurn()
                 return
             }
@@ -173,6 +191,9 @@ struct ReaderPageTurnView: UIViewRepresentable {
                 currentPage?.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
                 currentPage?.layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
                 currentPage?.layer.isDoubleSided = true
+                currentPage?.layer.shadowOpacity = 0
+                currentPage?.layer.shadowRadius = 0
+                currentPage?.layer.shadowOffset = .zero
                 currentPage?.frame = bounds
                 if let outgoingPage {
                     outgoingPage.transform = .identity
