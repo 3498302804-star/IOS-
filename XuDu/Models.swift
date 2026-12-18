@@ -229,6 +229,10 @@ struct BookSearchInput: Sendable {
     let query: String
     let bookID: UUID
     let chapterTitles: [String]
+
+    func matches(query currentQuery: String) -> Bool {
+        query == currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 struct ReaderSearchHighlight: Equatable, Sendable {
@@ -406,36 +410,79 @@ enum ReaderDirectoryProgress {
 }
 
 enum BookSearch {
+    static func run(
+        query: String,
+        chapterTitles: [String],
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        loadChapter: (Int) throws -> [String]
+    ) async throws -> [BookSearchResult] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+
+        try await sleep(.milliseconds(250))
+        var results: [BookSearchResult] = []
+        for chapterIndex in chapterTitles.indices {
+            try Task.checkCancellation()
+            let paragraphs = try loadChapter(chapterIndex)
+            try Task.checkCancellation()
+            try appendMatches(
+                needle: needle,
+                paragraphs: paragraphs,
+                chapterIndex: chapterIndex,
+                chapterTitle: chapterTitles[chapterIndex],
+                results: &results,
+                checkCancellation: { try Task.checkCancellation() }
+            )
+        }
+        try Task.checkCancellation()
+        return results
+    }
+
     static func search(query: String, chapters: [[String]], chapterTitles: [String]) -> [BookSearchResult] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines) as NSString
-        guard needle.length > 0 else { return [] }
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
 
         var results: [BookSearchResult] = []
         for (chapterIndex, paragraphs) in chapters.enumerated() {
-            for (paragraphIndex, paragraph) in paragraphs.enumerated() {
-                let source = paragraph as NSString
-                var searchOffset = 0
-                while searchOffset < source.length {
-                    let remaining = NSRange(location: searchOffset, length: source.length - searchOffset)
-                    let match = source.range(of: needle as String, options: [.caseInsensitive], range: remaining)
-                    guard match.location != NSNotFound, match.length > 0 else { break }
-                    let excerpt = paragraph
-                    results.append(BookSearchResult(
-                        id: "\(chapterIndex):\(paragraphIndex):\(match.location)",
-                        position: ReadingPosition(
-                            chapter: chapterIndex,
-                            paragraph: paragraphIndex,
-                            offset: match.location
-                        ),
-                        chapterTitle: chapterTitles[safe: chapterIndex] ?? "第 \(chapterIndex + 1) 章",
-                        excerpt: excerpt,
-                        matchLength: match.length
-                    ))
-                    searchOffset = match.location + 1
-                }
-            }
+            appendMatches(
+                needle: needle,
+                paragraphs: paragraphs,
+                chapterIndex: chapterIndex,
+                chapterTitle: chapterTitles[safe: chapterIndex] ?? "第 \(chapterIndex + 1) 章",
+                results: &results,
+                checkCancellation: {}
+            )
         }
         return results
+    }
+
+    private static func appendMatches(
+        needle: String,
+        paragraphs: [String],
+        chapterIndex: Int,
+        chapterTitle: String,
+        results: inout [BookSearchResult],
+        checkCancellation: () throws -> Void
+    ) rethrows {
+        for (paragraphIndex, paragraph) in paragraphs.enumerated() {
+            try checkCancellation()
+            let source = paragraph as NSString
+            var searchOffset = 0
+            while searchOffset < source.length {
+                try checkCancellation()
+                let remaining = NSRange(location: searchOffset, length: source.length - searchOffset)
+                let match = source.range(of: needle, options: [.caseInsensitive], range: remaining)
+                guard match.location != NSNotFound, match.length > 0 else { break }
+                results.append(BookSearchResult(
+                    id: "\(chapterIndex):\(paragraphIndex):\(match.location)",
+                    position: ReadingPosition(chapter: chapterIndex, paragraph: paragraphIndex, offset: match.location),
+                    chapterTitle: chapterTitle,
+                    excerpt: paragraph,
+                    matchLength: match.length
+                ))
+                searchOffset = match.location + 1
+            }
+        }
     }
 }
 

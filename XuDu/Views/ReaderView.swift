@@ -53,6 +53,7 @@ struct ReaderView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var searchWorkerTask: Task<BookSearchBatch, Never>?
     @State private var isShowingBookSearch = false
+    @State private var shouldResumeBookSearch = false
     @State private var searchReturnState = ReaderSearchReturnState()
     @State private var searchHighlight: ReaderSearchHighlight?
     @State private var paginationGeneration = 0
@@ -476,9 +477,16 @@ struct ReaderView: View {
                     isShowingContents = false
                 }
             }
+            .onChange(of: isShowingBookSearch) { _, isPresented in
+                if isPresented {
+                    if shouldResumeBookSearch { scheduleBookSearch() }
+                } else {
+                    pauseBookSearch()
+                }
+            }
             .sheet(isPresented: $isShowingBookSearch) {
                 BookSearchView(
-                    query: $searchQuery,
+                    query: bookSearchQueryBinding,
                     results: searchResults,
                     isSearching: isSearchingBook,
                     errorMessage: searchErrorMessage,
@@ -751,50 +759,71 @@ struct ReaderView: View {
         }
     }
 
+    private var bookSearchQueryBinding: Binding<String> {
+        Binding(
+            get: { searchQuery },
+            set: { value in
+                guard value != searchQuery else { return }
+                searchQuery = value
+                scheduleBookSearch()
+            }
+        )
+    }
+
     private func scheduleBookSearch() {
-        searchGeneration &+= 1
-        let generation = searchGeneration
-        searchTask?.cancel()
-        searchWorkerTask?.cancel()
+        cancelBookSearch()
+        shouldResumeBookSearch = false
         searchErrorMessage = nil
         searchResults = []
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            isSearchingBook = false
+        guard !query.isEmpty else { return }
+        guard isShowingBookSearch else {
+            shouldResumeBookSearch = true
             return
         }
 
+        let generation = searchGeneration
         isSearchingBook = true
         let input = BookSearchInput(query: query, bookID: book.id, chapterTitles: book.chapterTitles)
         let disk = library.disk
-        searchWorkerTask = Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) {
             do {
-                var chapters: [[String]] = []
-                for index in input.chapterTitles.indices {
-                    try Task.checkCancellation()
-                    chapters.append(try disk.readChapter(bookID: input.bookID, index: index))
+                let results = try await BookSearch.run(query: input.query, chapterTitles: input.chapterTitles) { index in
+                    try disk.readChapter(bookID: input.bookID, index: index)
                 }
-                return BookSearchBatch(
-                    results: BookSearch.search(query: input.query, chapters: chapters, chapterTitles: input.chapterTitles),
-                    error: nil
-                )
+                return BookSearchBatch(results: results, error: nil)
             } catch is CancellationError {
                 return BookSearchBatch(results: [], error: nil)
             } catch {
                 return BookSearchBatch(results: [], error: error.localizedDescription)
             }
         }
+        searchWorkerTask = worker
 
-        guard let worker = searchWorkerTask else { return }
         searchTask = Task { @MainActor in
             let batch = await worker.value
-            guard !Task.isCancelled, generation == searchGeneration else { return }
+            guard !Task.isCancelled, generation == searchGeneration,
+                  isShowingBookSearch, input.matches(query: searchQuery) else { return }
             searchTask = nil
             searchWorkerTask = nil
             isSearchingBook = false
             searchResults = batch.results
             searchErrorMessage = batch.error
         }
+    }
+
+    private func pauseBookSearch() {
+        if isSearchingBook { shouldResumeBookSearch = true }
+        cancelBookSearch()
+    }
+
+    private func cancelBookSearch() {
+        searchGeneration &+= 1
+        searchTask?.cancel()
+        searchWorkerTask?.cancel()
+        searchTask = nil
+        searchWorkerTask = nil
+        isSearchingBook = false
     }
 
     private func selectSearchResult(_ result: BookSearchResult) {
@@ -834,9 +863,7 @@ struct ReaderView: View {
 
     private func cleanUpReaderState() {
         isAutoReading = false
-        searchGeneration &+= 1
-        searchTask?.cancel()
-        searchWorkerTask?.cancel()
+        pauseBookSearch()
         autoScrollTask?.cancel()
         paginationGeneration &+= 1
         isPaginating = false
