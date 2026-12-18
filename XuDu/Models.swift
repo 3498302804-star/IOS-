@@ -96,13 +96,13 @@ enum ReaderTurnStyle: String, CaseIterable, Identifiable {
         }
         switch self {
         case .pageCurl:
-            ReaderTurnAnimation(kind: .pageCurl, direction: direction, duration: 0.46)
+            return ReaderTurnAnimation(kind: .pageCurl, direction: direction, duration: 0.46)
         case .cover:
-            ReaderTurnAnimation(kind: .cover, direction: direction, duration: 0.34)
+            return ReaderTurnAnimation(kind: .cover, direction: direction, duration: 0.34)
         case .slide:
-            ReaderTurnAnimation(kind: .slide, direction: direction, duration: 0.28)
+            return ReaderTurnAnimation(kind: .slide, direction: direction, duration: 0.28)
         case .vertical, .none:
-            ReaderTurnAnimation(kind: .none, direction: direction, duration: 0)
+            return ReaderTurnAnimation(kind: .none, direction: direction, duration: 0)
         }
     }
 

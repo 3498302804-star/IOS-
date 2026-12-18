@@ -194,6 +194,7 @@ struct ReaderContinuousTextView: UIViewRepresentable {
                 self.controller = controller
             }
 
+            @MainActor
             @objc func step(_ link: CADisplayLink) {
                 controller?.advance(link)
             }
