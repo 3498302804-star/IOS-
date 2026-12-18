@@ -744,6 +744,74 @@ final class BookTests: XCTestCase {
     }
 
     @MainActor
+    func testPageTurnContainerUsesDifferentLayersForEachEffect() throws {
+        for forward in [true, false] {
+            for style in [ReaderTurnStyle.pageCurl, .cover, .slide, .none] {
+                let container = ReaderPageTurnView.PageTurnContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+                func display(_ sequence: Int) {
+                    // 相邻页面可能正文相同；页码改变仍应按模式翻页。
+                    container.display(ReaderPageTurnView(
+                        text: NSAttributedString(string: "相同正文"), backgroundColor: .white,
+                        pageInset: 24, turnSequence: sequence, style: style, isForward: forward
+                    ), reduceMotion: false)
+                }
+                display(0)
+                let oldPage = try XCTUnwrap(container.subviews.first)
+                display(1)
+                if style == .none {
+                    XCTAssertEqual(container.subviews.count, 1)
+                    XCTAssertTrue(oldPage.layer.animationKeys()?.isEmpty ?? true)
+                    continue
+                }
+
+                let newPage = try XCTUnwrap(container.subviews.first { $0 !== oldPage })
+                let incoming = newPage.layer.animation(forKey: "readerTurn.transform") as? CABasicAnimation
+                let outgoing = oldPage.layer.animation(forKey: "readerTurn.transform")
+                if style == .pageCurl {
+                    XCTAssertTrue(container.subviews.first === newPage)
+                    XCTAssertNil(incoming)
+                    XCTAssertTrue(outgoing is CAKeyframeAnimation)
+                    XCTAssertEqual(oldPage.layer.anchorPoint.x, forward ? 0 : 1)
+                } else {
+                    let from = try XCTUnwrap(incoming?.fromValue as? NSValue)
+                    XCTAssertEqual(from.caTransform3DValue.m41, forward ? 320 : -320)
+                    if style == .slide {
+                        let slide = try XCTUnwrap(outgoing as? CABasicAnimation)
+                        let to = try XCTUnwrap(slide.toValue as? NSValue)
+                        XCTAssertEqual(to.caTransform3DValue.m41, forward ? -320 : 320)
+                    } else {
+                        XCTAssertNil(outgoing)
+                    }
+                }
+                container.bounds.size.height = 440
+                container.layoutSubviews()
+                XCTAssertEqual(container.subviews.count, 2, "仅高度变化不应取消已经开始的翻页")
+                container.settleTurn()
+                XCTAssertEqual(container.subviews.count, 1)
+                XCTAssertTrue(newPage.layer.animationKeys()?.isEmpty ?? true)
+            }
+        }
+    }
+
+    func testContinuousChapterOffsetIndexMatchesExistingUTF16Mapping() {
+        let paragraphs = ["甲😀乙", "", "第二段", "里\n外", ""]
+        let index = ReaderChapterOffsetIndex(paragraphs: paragraphs)
+        for offset in -1...20 {
+            XCTAssertEqual(
+                index.position(forUTF16Offset: offset, chapter: 5),
+                ReaderTextPositionMap.position(forUTF16Offset: offset, paragraphs: paragraphs, chapter: 5),
+                "UTF-16 偏移 \(offset)"
+            )
+        }
+        XCTAssertEqual(index.position(forUTF16Offset: 6, chapter: 5), ReadingPosition(chapter: 5, paragraph: 2))
+        let largeIndex = ReaderChapterOffsetIndex(paragraphs: Array(repeating: "😀", count: 10_000))
+        XCTAssertEqual(
+            largeIndex.position(forUTF16Offset: 29_998, chapter: 8),
+            ReadingPosition(chapter: 8, paragraph: 9_999, offset: 1)
+        )
+    }
+
+    @MainActor
     func testPageTurnContainerRetainsTextAcrossRapidUpdatesInEachStyle() {
         for style in ReaderTurnStyle.allCases {
             let container = ReaderPageTurnView.PageTurnContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 480))

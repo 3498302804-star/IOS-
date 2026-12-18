@@ -212,13 +212,6 @@ struct ReaderView: View {
         }
     }
 
-    private func continuousLayoutSize(for size: CGSize) -> CGSize {
-        CGSize(
-            width: max(size.width - CGFloat(pageInset * 2), 1),
-            height: max(size.height - CGFloat(pageInset * 2) - (showReadingStatus ? 56 : 0), 1)
-        )
-    }
-
     private func continuousReader(size: CGSize) -> some View {
         VStack(spacing: 0) {
             Group {
@@ -272,22 +265,26 @@ struct ReaderView: View {
         .background(readerBackgroundColor.ignoresSafeArea())
         .onAppear {
             isContinuousReaderVisible = true
-            pageSize = continuousLayoutSize(for: size)
-            schedulePageLayoutUpdate()
+            guard displayedChapter == currentChapter, !isPaginating else {
+                schedulePageLayoutUpdate()
+                return
+            }
+            if isAutoReading { startContinuousAutoReading() }
         }
         .onDisappear {
             isContinuousReaderVisible = false
             continuousAutoScrollController.stop()
         }
-        .onChange(of: size) { _, newSize in
-            let newPageSize = continuousLayoutSize(for: newSize)
-            guard newPageSize != pageSize else { return }
-            pageSize = newPageSize
-            schedulePageLayoutUpdate()
+        .onChange(of: size.width) { _, _ in
+            guard displayedChapter == currentChapter, !isPaginating else { return }
+            // 只让 UIKit 按新宽度重排当前章，避免读盘并重装同一份正文。
+            continuousScrollPosition = currentReadingPosition
+            scrollToPositionGeneration &+= 1
         }
         .onChange(of: pageInset) { _, _ in
-            pageSize = continuousLayoutSize(for: size)
-            schedulePageLayoutUpdate()
+            guard displayedChapter == currentChapter, !isPaginating else { return }
+            continuousScrollPosition = currentReadingPosition
+            scrollToPositionGeneration &+= 1
         }
         .onTapGesture(count: 2) {
             withAnimation(.easeInOut(duration: 0.2)) { isShowingControls.toggle() }
@@ -696,7 +693,6 @@ struct ReaderView: View {
         let pageDirection = ReaderPageSwipe.direction(translation: value.translation, for: pageAxis)
         if let pageDirection {
             isTurningForward = pageDirection == .forward
-            isShowingControls = true
             movePage(by: pageDirection == .forward ? 1 : -1)
         }
     }
@@ -729,7 +725,6 @@ struct ReaderView: View {
         currentParagraph = position.paragraph
         currentOffset = position.offset
         continuousScrollPosition = position
-        library.updatePosition(position, for: book.id, persist: false)
         scheduleReadingPositionPersistence()
     }
 
@@ -939,9 +934,6 @@ struct ReaderView: View {
             if isContinuousReading {
                 continuousScrollPosition = position
                 scrollToPositionGeneration &+= 1
-                if let continuousTextView {
-                    ReaderContinuousTextView.scroll(continuousTextView, to: position, paragraphs: activeReaderParagraphs)
-                }
             }
             if searchReturnState.returnPosition != nil, position != searchReturnState.returnPosition {
                 clearSearchReturnState()
@@ -953,7 +945,6 @@ struct ReaderView: View {
         currentChapter = position.chapter
         currentParagraph = max(position.paragraph, 0)
         currentOffset = max(position.offset, 0)
-        currentPageIndex = 0
         continuousScrollPosition = position
         schedulePageLayoutUpdate(targetPosition: position)
     }
@@ -965,7 +956,6 @@ struct ReaderView: View {
         isTurningForward = offset > 0
         currentParagraph = 0
         currentOffset = 0
-        currentPageIndex = 0
         currentChapter = nextChapter
         continuousScrollPosition = openAtEnd
             ? ReadingPosition(chapter: nextChapter, paragraph: Int.max, offset: Int.max)
@@ -1331,6 +1321,9 @@ struct ReaderView: View {
             readingPositionPersistenceTask?.cancel()
             readingPositionPersistenceTask = nil
             let targetPageIndex = shouldLandAtEnd ? result.pages.count - 1 : pageIndex(for: savedPosition, in: result.pages)
+            if let displayedChapter, displayedChapter != configuration.chapter, !pages.isEmpty {
+                pageTurnSequence &+= 1
+            }
             currentPageIndex = max(targetPageIndex, 0)
             paragraphs = result.paragraphs
             pages = result.pages

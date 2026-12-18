@@ -46,18 +46,11 @@ struct ReaderContinuousTextView: UIViewRepresentable {
         context.coordinator.parent = self
         let documentChanged = context.coordinator.lastDocumentGeneration != documentGeneration
         let needsPositionRestore = documentChanged || context.coordinator.lastScrollGeneration != scrollGeneration
-        update(
-            textView,
-            context: context.coordinator,
-            shouldRestorePosition: needsPositionRestore
-        )
-        if documentChanged { context.coordinator.resetReportedPosition(to: initialPosition) }
+        if needsPositionRestore { context.coordinator.resetReportedPosition(to: initialPosition) }
+        if documentChanged { context.coordinator.invalidateOffsetIndex() }
         context.coordinator.lastDocumentGeneration = documentGeneration
-        if context.coordinator.lastScrollGeneration != scrollGeneration {
-            context.coordinator.resetReportedPosition(to: initialPosition)
-        }
         context.coordinator.lastScrollGeneration = scrollGeneration
-        context.coordinator.lastRenderKey = renderKey
+        update(textView, context: context.coordinator, shouldRestorePosition: needsPositionRestore)
         if documentChanged {
             DispatchQueue.main.async { onViewReady(textView) }
         }
@@ -96,20 +89,21 @@ struct ReaderContinuousTextView: UIViewRepresentable {
         }
 
         let inset = UIEdgeInsets(top: pageInset, left: pageInset, bottom: pageInset, right: pageInset)
-        let layoutChanged = textNeedsUpdate || textView.textContainerInset != inset
-        textView.backgroundColor = .clear
-        textView.textContainerInset = inset
-        if layoutChanged {
+        if textNeedsUpdate || textView.textContainerInset != inset {
             let offset = textView.contentOffset
             UIView.performWithoutAnimation {
+                if textView.textContainerInset != inset { textView.textContainerInset = inset }
                 if let attributedText { textView.attributedText = attributedText }
                 textView.layoutIfNeeded()
-                textView.setContentOffset(offset, animated: false)
+                if textView.contentOffset != offset { textView.setContentOffset(offset, animated: false) }
             }
         }
         context.lastRenderKey = renderKey
         guard shouldRestorePosition else { return }
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak textView, weak context] in
+            guard let textView, let context,
+                  context.lastDocumentGeneration == documentGeneration,
+                  context.lastScrollGeneration == scrollGeneration else { return }
             Self.scroll(textView, to: initialPosition, paragraphs: paragraphs)
         }
     }
@@ -126,8 +120,10 @@ struct ReaderContinuousTextView: UIViewRepresentable {
             in: textView.textContainer
         )
         let contentTop = -textView.adjustedContentInset.top
-        let targetY = max(glyphRect.minY + contentTop, 0)
-        textView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+        let contentBottom = max(contentTop, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
+        let glyphY = offset == 0 ? contentTop : glyphRect.minY + textView.textContainerInset.top
+        let targetY = min(max(glyphY, contentTop), contentBottom)
+        textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: targetY), animated: false)
     }
 
     @MainActor
@@ -194,6 +190,7 @@ struct ReaderContinuousTextView: UIViewRepresentable {
                 self.controller = controller
             }
 
+            @MainActor
             @objc func step(_ link: CADisplayLink) {
                 controller?.advance(link)
             }
@@ -206,7 +203,9 @@ struct ReaderContinuousTextView: UIViewRepresentable {
         var lastScrollGeneration: Int
         var lastRenderKey: ReaderTextRenderKey?
         private var scrollPositionCoalescer: ReaderScrollPositionCoalescer
-        private var positionFlushTask: Task<Void, Never>?
+        private var offsetIndex: ReaderChapterOffsetIndex?
+        private var indexedChapter: Int?
+        private var lastPositionReportTime: TimeInterval = 0
 
         init(_ parent: ReaderContinuousTextView) {
             self.parent = parent
@@ -216,44 +215,44 @@ struct ReaderContinuousTextView: UIViewRepresentable {
             scrollPositionCoalescer = ReaderScrollPositionCoalescer(initialPosition: parent.initialPosition)
         }
 
-        deinit {
-            positionFlushTask?.cancel()
-        }
-
         func resetReportedPosition(to position: ReadingPosition) {
-            positionFlushTask?.cancel()
-            positionFlushTask = nil
             scrollPositionCoalescer.reset(to: position)
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard let textView = scrollView as? UITextView,
-                  !parent.paragraphs.isEmpty,
-                  textView.textStorage.length > 0 else { return }
-            if lastDocumentGeneration != parent.documentGeneration {
-                lastDocumentGeneration = parent.documentGeneration
-                resetReportedPosition(to: parent.initialPosition)
+                  !textView.isTracking, !textView.isDragging, !textView.isDecelerating else { return }
+            // 原生手势/减速路径不做 TextKit 命中查询；自动滚动只低频同步阅读位置。
+            let now = CACurrentMediaTime()
+            guard now - lastPositionReportTime >= 0.4 else { return }
+            lastPositionReportTime = now
+            reportPosition(in: textView)
+        }
+
+        private func reportPosition(in textView: UITextView) {
+            guard !parent.paragraphs.isEmpty, textView.textStorage.length > 0 else { return }
+            if indexedChapter != parent.chapter || offsetIndex == nil {
+                offsetIndex = ReaderChapterOffsetIndex(paragraphs: parent.paragraphs)
+                indexedChapter = parent.chapter
             }
+            let layout = textView.layoutManager
             let point = CGPoint(
                 x: 1,
                 y: max(textView.contentOffset.y - textView.textContainerInset.top + 1, 0)
             )
-            let glyph = textView.layoutManager.glyphIndex(for: point, in: textView.textContainer)
-            let character = textView.layoutManager.characterIndexForGlyph(at: glyph)
-            let position = ReaderTextPositionMap.position(
-                forUTF16Offset: character,
-                paragraphs: parent.paragraphs,
-                chapter: parent.chapter
-            )
+            let glyph = layout.glyphIndex(for: point, in: textView.textContainer)
+            guard glyph < layout.numberOfGlyphs,
+                  let position = offsetIndex?.position(
+                      forUTF16Offset: layout.characterIndexForGlyph(at: glyph),
+                      chapter: parent.chapter
+                  ) else { return }
             scrollPositionCoalescer.enqueue(position)
-            guard positionFlushTask == nil else { return }
-            positionFlushTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(120))
-                guard let self, !Task.isCancelled else { return }
-                let latestPosition = self.scrollPositionCoalescer.takePending()
-                self.positionFlushTask = nil
-                if let latestPosition { self.parent.onPositionChange(latestPosition) }
-            }
+            if let latest = scrollPositionCoalescer.takePending() { parent.onPositionChange(latest) }
+        }
+
+        func invalidateOffsetIndex() {
+            indexedChapter = nil
+            offsetIndex = nil
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -261,19 +260,15 @@ struct ReaderContinuousTextView: UIViewRepresentable {
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            guard !decelerate else { return }
-            flushPendingPosition()
+            if !decelerate { flushPosition(in: scrollView) }
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            flushPendingPosition()
+            flushPosition(in: scrollView)
         }
 
-        private func flushPendingPosition() {
-            positionFlushTask?.cancel()
-            positionFlushTask = nil
-            guard let latestPosition = scrollPositionCoalescer.takePending() else { return }
-            parent.onPositionChange(latestPosition)
+        func flushPosition(in scrollView: UIScrollView) {
+            if let textView = scrollView as? UITextView { reportPosition(in: textView) }
         }
     }
 }

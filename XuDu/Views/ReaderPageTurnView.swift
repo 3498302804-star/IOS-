@@ -30,8 +30,8 @@ struct ReaderPageTurnView: UIViewRepresentable {
         private var displayedStyle: ReaderTurnStyle?
         private var displayedInset: CGFloat = 0
         private var laidOutSize: CGSize = .zero
-        private var animator: UIViewPropertyAnimator?
         private var animationGeneration = 0
+        private let turnAnimationKey = "readerTurn.transform"
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -47,11 +47,30 @@ struct ReaderPageTurnView: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            updatePageGeometry()
+        }
+
+        private func updatePageGeometry() {
             guard laidOutSize != bounds.size else { return }
+            let widthChanged = laidOutSize.width != bounds.width
             laidOutSize = bounds.size
-            settleTurn()
-            if let currentPage, bounds.width > 0, bounds.height > 0 {
-                currentPage.layoutManager.ensureLayout(for: currentPage.textContainer)
+            // 工具栏显隐只改变高度，不应打断正在播放的翻页。
+            if widthChanged, outgoingPage != nil { settleTurn() }
+            UIView.performWithoutAnimation {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                for page in [currentPage, outgoingPage].compactMap({ $0 }) {
+                    page.bounds.size = bounds.size
+                    let anchor = page.layer.anchorPoint
+                    page.layer.position = CGPoint(
+                        x: bounds.minX + bounds.width * anchor.x,
+                        y: bounds.minY + bounds.height * anchor.y
+                    )
+                    if page.layer.shadowOpacity > 0 {
+                        page.layer.shadowPath = UIBezierPath(rect: page.bounds).cgPath
+                    }
+                }
+                CATransaction.commit()
             }
         }
 
@@ -60,7 +79,8 @@ struct ReaderPageTurnView: UIViewRepresentable {
             nil
         }
 
-        func display(_ input: ReaderPageTurnView) {
+        func display(_ input: ReaderPageTurnView, reduceMotion: Bool? = nil) {
+            updatePageGeometry()
             let sequenceChanged = displayedSequence.map { $0 != input.turnSequence } ?? false
             let textChanged = currentPage?.attributedText?.isEqual(to: input.text) != true
             let colorChanged = backgroundColor?.isEqual(input.backgroundColor) != true
@@ -77,9 +97,9 @@ struct ReaderPageTurnView: UIViewRepresentable {
 
             let animation = input.style.animation(
                 isForward: input.isForward,
-                reduceMotion: UIAccessibility.isReduceMotionEnabled
+                reduceMotion: reduceMotion ?? UIAccessibility.isReduceMotionEnabled
             )
-            if sequenceChanged, textChanged, animation.kind != .none,
+            if sequenceChanged, animation.kind != .none,
                bounds.width > 1, bounds.height > 1,
                let oldPage = currentPage {
                 let newPage = makePage()
@@ -128,81 +148,81 @@ struct ReaderPageTurnView: UIViewRepresentable {
             outgoingPage = oldPage
             let direction: CGFloat = animation.direction == .forward ? 1 : -1
             let distance = bounds.width * direction
-            let pageAnimator = UIViewPropertyAnimator(duration: animation.duration, curve: .easeInOut)
+            let generation = animationGeneration
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            CATransaction.setCompletionBlock { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.animationGeneration == generation else { return }
+                    self.settleTurn()
+                }
+            }
 
             switch animation.kind {
             case .pageCurl:
-                // 背页先铺底，翻页时始终有正文承接，并用阴影加强页缘深度。
+                // 下一页始终铺在下方，旧页绕页边立起，而不是横移。
                 sendSubviewToBack(newPage)
-                oldPage.layer.anchorPoint = CGPoint(x: animation.direction == .forward ? 0 : 1, y: 0.5)
-                oldPage.layer.position = CGPoint(
-                    x: animation.direction == .forward ? bounds.minX : bounds.maxX,
-                    y: bounds.midY
-                )
-                oldPage.layer.isDoubleSided = false
-                oldPage.layer.shadowColor = UIColor.black.cgColor
-                oldPage.layer.shadowRadius = 14
-                oldPage.layer.shadowOffset = CGSize(width: animation.direction == .forward ? 8 : -8, height: 0)
-                var perspective = CATransform3DIdentity
-                perspective.m34 = -1 / max(bounds.width * 2.2, 1)
-                let rotation: CGFloat = animation.direction == .forward ? -.pi * 0.92 : .pi * 0.92
-                let folded = CATransform3DRotate(perspective, rotation, 0, 1, 0)
-                pageAnimator.addAnimations {
-                    oldPage.layer.transform = folded
-                    oldPage.layer.shadowOpacity = 0.38
+                oldPage.layer.anchorPoint = CGPoint(x: direction > 0 ? 0 : 1, y: 0.5)
+                oldPage.layer.position = CGPoint(x: direction > 0 ? bounds.minX : bounds.maxX, y: bounds.midY)
+                setTurnShadow(on: oldPage, offset: 8 * direction)
+                let curl = CAKeyframeAnimation(keyPath: "transform")
+                curl.values = [0.0, 0.38, 0.82, 1.0].map { fraction in
+                    var perspective = CATransform3DIdentity
+                    perspective.m34 = -1 / max(bounds.width * 2.2, 1)
+                    let rotation = -direction * .pi * 0.498 * CGFloat(fraction)
+                    return NSValue(caTransform3D: CATransform3DRotate(perspective, rotation, 0, 1, 0))
                 }
+                addTurnAnimation(curl, to: oldPage, duration: animation.duration)
             case .cover:
-                newPage.transform = CGAffineTransform(translationX: distance, y: 0)
-                newPage.layer.shadowColor = UIColor.black.cgColor
-                newPage.layer.shadowRadius = 16
-                newPage.layer.shadowOffset = CGSize(width: animation.direction == .forward ? -8 : 8, height: 0)
-                pageAnimator.addAnimations {
-                    newPage.transform = .identity
-                    newPage.layer.shadowOpacity = 0.3
-                }
+                setTurnShadow(on: newPage, offset: -8 * direction)
+                addTranslation(to: newPage, from: distance, to: 0, duration: animation.duration)
             case .slide:
-                newPage.transform = CGAffineTransform(translationX: distance, y: 0)
-                pageAnimator.addAnimations {
-                    oldPage.transform = CGAffineTransform(translationX: -distance, y: 0)
-                    newPage.transform = .identity
-                }
+                addTranslation(to: newPage, from: distance, to: 0, duration: animation.duration)
+                addTranslation(to: oldPage, from: 0, to: -distance, duration: animation.duration)
             case .none:
-                settleTurn()
-                return
+                break
             }
+            CATransaction.commit()
+        }
 
-            let generation = animationGeneration
-            pageAnimator.addCompletion { [weak self] _ in
-                guard let self, self.animationGeneration == generation else { return }
-                self.animator = nil
-                self.settleTurn()
-            }
-            animator = pageAnimator
-            pageAnimator.startAnimation()
+        private func setTurnShadow(on page: UITextView, offset: CGFloat) {
+            page.layer.masksToBounds = false
+            page.layer.shadowPath = UIBezierPath(rect: page.bounds).cgPath
+            page.layer.shadowColor = UIColor.black.cgColor
+            page.layer.shadowOpacity = 0.32
+            page.layer.shadowRadius = 14
+            page.layer.shadowOffset = CGSize(width: offset, height: 0)
+        }
+
+        private func addTranslation(to page: UITextView, from start: CGFloat, to end: CGFloat, duration: TimeInterval) {
+            let translation = CABasicAnimation(keyPath: "transform")
+            translation.fromValue = NSValue(caTransform3D: CATransform3DMakeTranslation(start, 0, 0))
+            translation.toValue = NSValue(caTransform3D: CATransform3DMakeTranslation(end, 0, 0))
+            addTurnAnimation(translation, to: page, duration: duration)
+        }
+
+        private func addTurnAnimation(_ animation: CAPropertyAnimation, to page: UITextView, duration: TimeInterval) {
+            animation.duration = duration
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            animation.fillMode = .both
+            animation.isRemovedOnCompletion = false
+            page.layer.add(animation, forKey: turnAnimationKey)
         }
 
         func settleTurn() {
             animationGeneration &+= 1
-            animator?.stopAnimation(true)
-            animator = nil
             UIView.performWithoutAnimation {
-                currentPage?.transform = .identity
-                currentPage?.layer.transform = CATransform3DIdentity
-                currentPage?.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-                currentPage?.layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-                currentPage?.layer.isDoubleSided = true
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                outgoingPage?.layer.removeAnimation(forKey: turnAnimationKey)
+                outgoingPage?.removeFromSuperview()
+                currentPage?.layer.removeAnimation(forKey: turnAnimationKey)
                 currentPage?.layer.shadowOpacity = 0
-                currentPage?.layer.shadowRadius = 0
-                currentPage?.layer.shadowOffset = .zero
+                currentPage?.layer.shadowPath = nil
+                currentPage?.layer.masksToBounds = true
+                currentPage?.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
                 currentPage?.frame = bounds
-                if let outgoingPage {
-                    outgoingPage.transform = .identity
-                    outgoingPage.layer.transform = CATransform3DIdentity
-                    outgoingPage.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-                    outgoingPage.layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-                    outgoingPage.layer.isDoubleSided = true
-                    outgoingPage.removeFromSuperview()
-                }
+                CATransaction.commit()
             }
             outgoingPage = nil
         }

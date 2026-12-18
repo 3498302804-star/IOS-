@@ -96,13 +96,13 @@ enum ReaderTurnStyle: String, CaseIterable, Identifiable {
         }
         switch self {
         case .pageCurl:
-            ReaderTurnAnimation(kind: .pageCurl, direction: direction, duration: 0.46)
+            return ReaderTurnAnimation(kind: .pageCurl, direction: direction, duration: 0.46)
         case .cover:
-            ReaderTurnAnimation(kind: .cover, direction: direction, duration: 0.34)
+            return ReaderTurnAnimation(kind: .cover, direction: direction, duration: 0.34)
         case .slide:
-            ReaderTurnAnimation(kind: .slide, direction: direction, duration: 0.28)
+            return ReaderTurnAnimation(kind: .slide, direction: direction, duration: 0.28)
         case .vertical, .none:
-            ReaderTurnAnimation(kind: .none, direction: direction, duration: 0)
+            return ReaderTurnAnimation(kind: .none, direction: direction, duration: 0)
         }
     }
 
@@ -327,6 +327,36 @@ enum ReaderTextPositionMap {
             remaining -= length + 1
         }
         return ReadingPosition(chapter: chapter, paragraph: paragraphs.count - 1)
+    }
+}
+
+struct ReaderChapterOffsetIndex {
+    private let starts: [Int]
+    private let documentEnd: Int
+
+    init(paragraphs: [String]) {
+        var starts: [Int] = []
+        starts.reserveCapacity(paragraphs.count)
+        var nextStart = 0
+        for paragraph in paragraphs {
+            starts.append(nextStart)
+            nextStart += paragraph.utf16.count + 1
+        }
+        self.starts = starts
+        documentEnd = max(0, nextStart - 1)
+    }
+
+    func position(forUTF16Offset offset: Int, chapter: Int) -> ReadingPosition {
+        guard !starts.isEmpty else { return ReadingPosition(chapter: chapter) }
+        let boundedOffset = min(max(offset, 0), documentEnd)
+        var lower = 0
+        var upper = starts.count
+        while lower + 1 < upper {
+            let middle = lower + (upper - lower) / 2
+            if starts[middle] <= boundedOffset { lower = middle }
+            else { upper = middle }
+        }
+        return ReadingPosition(chapter: chapter, paragraph: lower, offset: boundedOffset - starts[lower])
     }
 }
 
