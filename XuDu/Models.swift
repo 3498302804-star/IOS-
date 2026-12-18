@@ -89,6 +89,23 @@ enum ReaderTurnStyle: String, CaseIterable, Identifiable {
 
     var isContinuousReading: Bool { self == .vertical }
 
+    func animation(isForward: Bool, reduceMotion: Bool) -> ReaderTurnAnimation {
+        let direction: ReaderPageTurnDirection = isForward ? .forward : .backward
+        guard !reduceMotion else {
+            return ReaderTurnAnimation(kind: .none, direction: direction, duration: 0)
+        }
+        switch self {
+        case .pageCurl:
+            ReaderTurnAnimation(kind: .pageCurl, direction: direction, duration: 0.46)
+        case .cover:
+            ReaderTurnAnimation(kind: .cover, direction: direction, duration: 0.34)
+        case .slide:
+            ReaderTurnAnimation(kind: .slide, direction: direction, duration: 0.28)
+        case .vertical, .none:
+            ReaderTurnAnimation(kind: .none, direction: direction, duration: 0)
+        }
+    }
+
     var id: String { rawValue }
 
     var title: String {
@@ -116,6 +133,19 @@ enum ReaderPageAxis: Equatable, Sendable {
 enum ReaderPageTurnDirection: Equatable, Sendable {
     case forward
     case backward
+}
+
+enum ReaderTurnAnimationKind: Equatable, Sendable {
+    case pageCurl
+    case cover
+    case slide
+    case none
+}
+
+struct ReaderTurnAnimation: Equatable, Sendable {
+    let kind: ReaderTurnAnimationKind
+    let direction: ReaderPageTurnDirection
+    let duration: TimeInterval
 }
 
 struct ReaderColorComponents: Equatable, Sendable {
@@ -379,15 +409,23 @@ enum ReaderAutoScroll: Equatable {
     case scroll(to: Double)
     case chapterEnd
 
-    static func step(offset: Double, viewportHeight: Double, contentHeight: Double) -> ReaderAutoScroll? {
-        guard viewportHeight > 0, contentHeight > 0 else { return nil }
+    static func advance(
+        offset: Double,
+        viewportHeight: Double,
+        contentHeight: Double,
+        elapsed: Double,
+        interval: Double
+    ) -> ReaderAutoScroll? {
+        guard offset.isFinite, viewportHeight.isFinite, contentHeight.isFinite,
+              elapsed.isFinite, interval.isFinite,
+              viewportHeight > 0, contentHeight > 0, elapsed > 0, interval > 0 else { return nil }
         let maximumOffset = max(contentHeight - viewportHeight, 0)
+        guard maximumOffset > 1 else { return .chapterEnd }
         let currentOffset = min(max(offset, 0), maximumOffset)
-        if maximumOffset <= 1, currentOffset <= 1 { return .chapterEnd }
-        guard currentOffset >= maximumOffset - 1 else {
-            return .scroll(to: min(currentOffset + viewportHeight * 0.85, maximumOffset))
-        }
-        return .chapterEnd
+        guard currentOffset < maximumOffset else { return .chapterEnd }
+        let distance = elapsed * viewportHeight * 0.85 / interval
+        guard distance.isFinite, distance > 0 else { return nil }
+        return .scroll(to: min(currentOffset + distance, maximumOffset))
     }
 }
 

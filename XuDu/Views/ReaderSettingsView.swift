@@ -334,18 +334,24 @@ struct ReaderSettingsView: View {
 
             Menu {
                 ForEach([3, 5, 8, 12, 20], id: \.self) { seconds in
-                    Button("每 \(seconds) 秒") {
+                    Button(turnStyleRawValue == ReaderTurnStyle.vertical.rawValue
+                           ? "每 \(seconds) 秒滚动约一屏"
+                           : "每 \(seconds) 秒翻页") {
                         autoAdvanceInterval = Double(seconds)
                     }
                 }
             } label: {
-                Label("间隔设置", systemImage: "timer")
+                Label(turnStyleRawValue == ReaderTurnStyle.vertical.rawValue ? "滚动速度" : "翻页间隔", systemImage: "timer")
                     .font(.subheadline)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("设置自动阅读间隔，当前\(Int(autoAdvanceInterval))秒")
+            .accessibilityLabel(
+                turnStyleRawValue == ReaderTurnStyle.vertical.rawValue
+                    ? "自动阅读每 \(Int(autoAdvanceInterval)) 秒滚动约 85% 屏高"
+                    : "自动翻页间隔，当前每 \(Int(autoAdvanceInterval)) 秒"
+            )
 
             Rectangle()
                 .fill(Color.primary.opacity(0.12))

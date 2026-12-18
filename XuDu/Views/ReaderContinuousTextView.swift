@@ -14,6 +14,7 @@ struct ReaderContinuousTextView: UIViewRepresentable {
     let initialPosition: ReadingPosition
     let onPositionChange: (ReadingPosition) -> Void
     let onViewReady: (UITextView) -> Void
+    let onManualScroll: () -> Void
     let documentGeneration: Int
     let scrollGeneration: Int
     let renderKey: ReaderTextRenderKey
@@ -57,6 +58,9 @@ struct ReaderContinuousTextView: UIViewRepresentable {
         }
         context.coordinator.lastScrollGeneration = scrollGeneration
         context.coordinator.lastRenderKey = renderKey
+        if documentChanged {
+            DispatchQueue.main.async { onViewReady(textView) }
+        }
     }
 
     private func update(_ textView: UITextView, context: Coordinator, shouldRestorePosition: Bool) {
@@ -126,6 +130,76 @@ struct ReaderContinuousTextView: UIViewRepresentable {
         textView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
     }
 
+    @MainActor
+    final class AutoScrollController {
+        private weak var textView: UITextView?
+        private var displayLink: CADisplayLink?
+        private var displayLinkProxy: DisplayLinkProxy?
+        private var interval: Double = 0
+        private var onChapterEnd: (() -> Void)?
+
+        func attach(to textView: UITextView) {
+            if self.textView !== textView, displayLink != nil { stop() }
+            self.textView = textView
+        }
+
+        func start(interval: Double, onChapterEnd: @escaping () -> Void) {
+            stop()
+            guard interval.isFinite, interval > 0, textView != nil else { return }
+            self.interval = interval
+            self.onChapterEnd = onChapterEnd
+            let proxy = DisplayLinkProxy(controller: self)
+            let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLinkProxy = proxy
+            displayLink = link
+        }
+
+        func stop() {
+            displayLink?.invalidate()
+            displayLink = nil
+            displayLinkProxy = nil
+            interval = 0
+            onChapterEnd = nil
+        }
+
+        fileprivate func advance(_ link: CADisplayLink) {
+            guard let textView, interval > 0 else {
+                stop()
+                return
+            }
+            let elapsed = link.targetTimestamp - link.timestamp
+            switch ReaderAutoScroll.advance(
+                offset: Double(textView.contentOffset.y),
+                viewportHeight: Double(textView.bounds.height),
+                contentHeight: Double(textView.contentSize.height),
+                elapsed: elapsed,
+                interval: interval
+            ) {
+            case .scroll(let y):
+                textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: y), animated: false)
+            case .chapterEnd:
+                let onChapterEnd = self.onChapterEnd
+                stop()
+                onChapterEnd?()
+            case .none:
+                return
+            }
+        }
+
+        private final class DisplayLinkProxy: NSObject {
+            weak var controller: AutoScrollController?
+
+            init(controller: AutoScrollController) {
+                self.controller = controller
+            }
+
+            @objc func step(_ link: CADisplayLink) {
+                controller?.advance(link)
+            }
+        }
+    }
+
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ReaderContinuousTextView
         var lastDocumentGeneration: Int
@@ -180,6 +254,10 @@ struct ReaderContinuousTextView: UIViewRepresentable {
                 self.positionFlushTask = nil
                 if let latestPosition { self.parent.onPositionChange(latestPosition) }
             }
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            parent.onManualScroll()
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {

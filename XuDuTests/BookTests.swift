@@ -166,17 +166,83 @@ final class BookTests: XCTestCase {
         )
     }
 
+    func testReaderTurnAnimationSeparatesHorizontalStylesAndDirection() {
+        let expectations: [(ReaderTurnStyle, ReaderTurnAnimationKind, TimeInterval)] = [
+            (.pageCurl, .pageCurl, 0.46),
+            (.cover, .cover, 0.34),
+            (.slide, .slide, 0.28),
+            (.none, .none, 0)
+        ]
+
+        for (style, kind, duration) in expectations {
+            XCTAssertEqual(
+                style.animation(isForward: true, reduceMotion: false),
+                ReaderTurnAnimation(kind: kind, direction: .forward, duration: duration)
+            )
+            XCTAssertEqual(
+                style.animation(isForward: false, reduceMotion: false),
+                ReaderTurnAnimation(kind: kind, direction: .backward, duration: duration)
+            )
+            XCTAssertEqual(
+                style.animation(isForward: true, reduceMotion: true).kind,
+                .none
+            )
+        }
+
+        XCTAssertEqual(ReaderTurnStyle.vertical.animation(isForward: false, reduceMotion: false).kind, .none)
+    }
+
     func testOnlyVerticalStyleUsesContinuousReading() {
         XCTAssertEqual(ReaderTurnStyle.allCases.filter(\.isContinuousReading), [.vertical])
     }
 
-    func testContinuousAutoReadingStepsToChapterEndBeforeAdvancing() {
-        XCTAssertEqual(ReaderAutoScroll.step(offset: 0, viewportHeight: 600, contentHeight: 2_000), .scroll(to: 510))
-        XCTAssertEqual(ReaderAutoScroll.step(offset: 1_200, viewportHeight: 600, contentHeight: 2_000), .scroll(to: 1_400))
-        XCTAssertEqual(ReaderAutoScroll.step(offset: 1_400, viewportHeight: 600, contentHeight: 2_000), .chapterEnd)
-        XCTAssertEqual(ReaderAutoScroll.step(offset: 0, viewportHeight: 600, contentHeight: 400), .chapterEnd)
-        XCTAssertNil(ReaderAutoScroll.step(offset: 0, viewportHeight: 0, contentHeight: 2_000))
-        XCTAssertEqual(ReaderAutoScroll.step(offset: -100, viewportHeight: 600, contentHeight: 2_000), .scroll(to: 510))
+    func testContinuousAutoScrollAdvancesProportionallyToFrameTime() {
+        XCTAssertEqual(
+            ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 2_000, elapsed: 0.5, interval: 3),
+            .scroll(to: 85)
+        )
+        guard case .scroll(let singleFrameOffset)? = ReaderAutoScroll.advance(
+            offset: 0,
+            viewportHeight: 600,
+            contentHeight: 2_000,
+            elapsed: 1.0 / 60.0,
+            interval: 3
+        ) else {
+            XCTFail("单帧自动阅读应继续滚动")
+            return
+        }
+        XCTAssertEqual(singleFrameOffset, 2.833333333333333, accuracy: 0.000_001)
+        XCTAssertEqual(
+            ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 2_000, elapsed: 1, interval: 3),
+            .scroll(to: 170)
+        )
+    }
+
+    func testContinuousAutoScrollClampsAtChapterEndAndRejectsInvalidTiming() {
+        XCTAssertEqual(
+            ReaderAutoScroll.advance(offset: 1_390, viewportHeight: 600, contentHeight: 2_000, elapsed: 0.5, interval: 3),
+            .scroll(to: 1_400)
+        )
+        XCTAssertEqual(
+            ReaderAutoScroll.advance(offset: 1_400, viewportHeight: 600, contentHeight: 2_000, elapsed: 0.5, interval: 3),
+            .chapterEnd
+        )
+        XCTAssertEqual(
+            ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 400, elapsed: 0.5, interval: 3),
+            .chapterEnd
+        )
+        XCTAssertNil(ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 2_000, elapsed: 0, interval: 3))
+        XCTAssertNil(ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 2_000, elapsed: -0.1, interval: 3))
+        XCTAssertNil(ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 2_000, elapsed: .infinity, interval: 3))
+        XCTAssertNil(ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 2_000, elapsed: .nan, interval: 3))
+        XCTAssertNil(ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 2_000, elapsed: 0.5, interval: .leastNonzeroMagnitude))
+        XCTAssertNil(ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 2_000, elapsed: 0.5, interval: 0))
+        XCTAssertNil(ReaderAutoScroll.advance(offset: 0, viewportHeight: 0, contentHeight: 2_000, elapsed: 0.5, interval: 3))
+        XCTAssertNil(ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 0, elapsed: 0.5, interval: 3))
+        XCTAssertEqual(
+            ReaderAutoScroll.advance(offset: -100, viewportHeight: 600, contentHeight: 2_000, elapsed: 0.5, interval: 3),
+            .scroll(to: 85)
+        )
     }
 
     func testHorizontalPageTurnMapsBothSwipeDirections() {

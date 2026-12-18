@@ -65,7 +65,8 @@ struct ReaderView: View {
     @State private var isShowingBookmarks = false
     @State private var isShowingAddBookmark = false
     @State private var isAutoReading = false
-    @State private var autoScrollTask: Task<Void, Never>?
+    @State private var isContinuousReaderVisible = false
+    @State private var continuousAutoScrollController = ReaderContinuousTextView.AutoScrollController()
     @State private var scrollToPositionGeneration = 0
     @State private var textRenderingGeneration = 0
     @State private var isShowingControls = true
@@ -234,7 +235,8 @@ struct ReaderView: View {
                         highlightedLength: searchHighlight?.length,
                         initialPosition: continuousScrollPosition ?? currentReadingPosition,
                         onPositionChange: updateContinuousPosition,
-                        onViewReady: { view in continuousTextView = view },
+                        onViewReady: attachContinuousTextView,
+                        onManualScroll: pauseContinuousAutoReading,
                         documentGeneration: chapterRequestPending ? paginationGeneration : displayedChapter ?? -1,
                         scrollGeneration: scrollToPositionGeneration,
                         renderKey: ReaderTextRenderKey(
@@ -269,8 +271,13 @@ struct ReaderView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(readerBackgroundColor.ignoresSafeArea())
         .onAppear {
+            isContinuousReaderVisible = true
             pageSize = continuousLayoutSize(for: size)
             schedulePageLayoutUpdate()
+        }
+        .onDisappear {
+            isContinuousReaderVisible = false
+            continuousAutoScrollController.stop()
         }
         .onChange(of: size) { _, newSize in
             let newPageSize = continuousLayoutSize(for: newSize)
@@ -600,11 +607,14 @@ struct ReaderView: View {
             }
             .onChange(of: isAutoReading) { _, enabled in
                 if enabled, isContinuousReading { startContinuousAutoReading() }
-                else { autoScrollTask?.cancel(); autoScrollTask = nil }
+                else { continuousAutoScrollController.stop() }
+            }
+            .onChange(of: autoAdvanceInterval) { _, _ in
+                if isAutoReading, isContinuousReading { startContinuousAutoReading() }
             }
             .onChange(of: turnStyleRawValue) { _, _ in
                 if isAutoReading, isContinuousReading { startContinuousAutoReading() }
-                else { autoScrollTask?.cancel(); autoScrollTask = nil }
+                else { continuousAutoScrollController.stop() }
             }
             .onChange(of: showReadingStatus) { _, _ in isShowingControls = true }
     }
@@ -703,6 +713,7 @@ struct ReaderView: View {
     private func handleScenePhase(_ newPhase: ScenePhase) {
         if newPhase == .background {
             isAutoReading = false
+            continuousAutoScrollController.stop()
             persistReadingPosition()
         } else if newPhase == .active {
             UIApplication.shared.isIdleTimerDisabled = keepScreenOn
@@ -722,40 +733,36 @@ struct ReaderView: View {
         scheduleReadingPositionPersistence()
     }
 
+    private func attachContinuousTextView(_ textView: UITextView) {
+        continuousTextView = textView
+        continuousAutoScrollController.attach(to: textView)
+        if isAutoReading, isContinuousReading { startContinuousAutoReading() }
+    }
+
+    private func pauseContinuousAutoReading() {
+        continuousAutoScrollController.stop()
+        if isAutoReading { isAutoReading = false }
+    }
+
     private func startContinuousAutoReading() {
-        autoScrollTask?.cancel()
-        guard isAutoReading, isContinuousReading else { return }
-        autoScrollTask = Task { @MainActor in
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .milliseconds(Int64(autoAdvanceInterval * 1_000)))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled, isAutoReading, isContinuousReading,
-                      displayedChapter == currentChapter, !isPaginating,
-                      let textView = continuousTextView else { continue }
-                let decision = ReaderAutoScroll.step(
-                    offset: Double(textView.contentOffset.y),
-                    viewportHeight: Double(textView.bounds.height),
-                    contentHeight: Double(textView.contentSize.height)
-                )
-                switch decision {
-                case .scroll(let y):
-                    textView.setContentOffset(CGPoint(x: 0, y: y), animated: true)
-                case .chapterEnd:
-                    guard !chapterRequestPending,
-                          autoAdvancePendingChapter != currentChapter else { continue }
-                    autoAdvancePendingChapter = currentChapter
-                    if currentChapter + 1 < book.chapterCount {
-                        moveChapter(by: 1)
-                    } else {
-                        isAutoReading = false
-                    }
-                case .none:
-                    continue
-                }
-            }
+        continuousAutoScrollController.stop()
+        guard isAutoReading, isContinuousReading, isContinuousReaderVisible,
+              displayedChapter == currentChapter, !isPaginating,
+              continuousTextView != nil else { return }
+        continuousAutoScrollController.start(interval: autoAdvanceInterval) {
+            advancePastContinuousChapter()
+        }
+    }
+
+    private func advancePastContinuousChapter() {
+        guard isAutoReading, isContinuousReading,
+              displayedChapter == currentChapter, !chapterRequestPending,
+              autoAdvancePendingChapter != currentChapter else { return }
+        autoAdvancePendingChapter = currentChapter
+        if currentChapter + 1 < book.chapterCount {
+            moveChapter(by: 1)
+        } else {
+            isAutoReading = false
         }
     }
 
@@ -864,7 +871,7 @@ struct ReaderView: View {
     private func cleanUpReaderState() {
         isAutoReading = false
         pauseBookSearch()
-        autoScrollTask?.cancel()
+        continuousAutoScrollController.stop()
         paginationGeneration &+= 1
         isPaginating = false
         chapterRequestPending = false
@@ -926,11 +933,9 @@ struct ReaderView: View {
                 schedulePageLayoutUpdate(targetPosition: position)
                 return
             }
-            withAnimation(turnStyle.animation) {
-                currentParagraph = max(position.paragraph, 0)
-                currentOffset = max(position.offset, 0)
-                currentPageIndex = pageIndex(for: position)
-            }
+            currentParagraph = max(position.paragraph, 0)
+            currentOffset = max(position.offset, 0)
+            currentPageIndex = pageIndex(for: position)
             if isContinuousReading {
                 continuousScrollPosition = position
                 scrollToPositionGeneration &+= 1
@@ -945,12 +950,10 @@ struct ReaderView: View {
             return
         }
 
-        withAnimation(turnStyle.animation) {
-            currentChapter = position.chapter
-            currentParagraph = max(position.paragraph, 0)
-            currentOffset = max(position.offset, 0)
-            currentPageIndex = 0
-        }
+        currentChapter = position.chapter
+        currentParagraph = max(position.paragraph, 0)
+        currentOffset = max(position.offset, 0)
+        currentPageIndex = 0
         continuousScrollPosition = position
         schedulePageLayoutUpdate(targetPosition: position)
     }
@@ -960,12 +963,10 @@ struct ReaderView: View {
         guard nextChapter >= 0, nextChapter < book.chapterCount else { return }
         clearSearchReturnState()
         isTurningForward = offset > 0
-        withAnimation(turnStyle.animation) {
-            currentParagraph = 0
-            currentOffset = 0
-            currentPageIndex = 0
-            currentChapter = nextChapter
-        }
+        currentParagraph = 0
+        currentOffset = 0
+        currentPageIndex = 0
+        currentChapter = nextChapter
         continuousScrollPosition = openAtEnd
             ? ReadingPosition(chapter: nextChapter, paragraph: Int.max, offset: Int.max)
             : ReadingPosition(chapter: nextChapter)
@@ -983,10 +984,8 @@ struct ReaderView: View {
         if pages.indices.contains(nextPage) {
             pageTurnSequence &+= 1
             isTurningForward = offset > 0
-            withAnimation(turnStyle.animation) {
-                currentPageIndex = nextPage
-                updatePosition(from: pages[nextPage].position)
-            }
+            currentPageIndex = nextPage
+            updatePosition(from: pages[nextPage].position)
             return
         }
 
@@ -1176,6 +1175,7 @@ struct ReaderView: View {
         targetPosition: ReadingPosition?,
         debounceNanoseconds: UInt64
     ) {
+        continuousAutoScrollController.stop()
         pageLayoutUpdateTask?.cancel()
         paginationWorkerTask?.cancel()
         pageLayoutUpdateTask = nil
@@ -1243,6 +1243,7 @@ struct ReaderView: View {
                     persistReadingPosition()
                 } else if let error = result.error {
                     readerError = error
+                    isAutoReading = false
                     if displayedChapter != chapter {
                         paragraphs = []
                         displayedChapter = nil
@@ -1252,6 +1253,7 @@ struct ReaderView: View {
                     paragraphs = []
                     displayedChapter = chapter
                     continuousScrollPosition = ReadingPosition(chapter: chapter)
+                    if isAutoReading { advancePastContinuousChapter() }
                 }
             } catch {
                 return
@@ -1575,97 +1577,6 @@ private struct BookmarksView: View {
                 }
             }
         }
-    }
-}
-
-private extension ReaderTurnStyle {
-    var animation: Animation? {
-        self == .none ? nil : .easeInOut(duration: self == .pageCurl ? 0.46 : 0.32)
-    }
-
-    func transition(isForward: Bool) -> AnyTransition {
-        switch self {
-        case .pageCurl:
-            .asymmetric(
-                insertion: .modifier(
-                    active: ReaderPageTurn(progress: 0, isForward: isForward),
-                    identity: ReaderPageTurn(progress: 1, isForward: isForward)
-                ),
-                removal: .modifier(
-                    active: ReaderPageTurn(progress: 1, isForward: isForward),
-                    identity: ReaderPageTurn(progress: 0, isForward: isForward)
-                )
-            )
-        case .cover:
-            .asymmetric(
-                insertion: .move(edge: isForward ? .trailing : .leading),
-                removal: .opacity
-            )
-        case .slide:
-            .asymmetric(
-                insertion: .move(edge: isForward ? .trailing : .leading).combined(with: .opacity),
-                removal: .move(edge: isForward ? .leading : .trailing).combined(with: .opacity)
-            )
-        case .vertical:
-            .modifier(
-                active: ReaderPageFlipTransition(
-                    rotation: isForward ? -88 : 88,
-                    isForward: isForward
-                ),
-                identity: ReaderPageFlipTransition(rotation: 0, isForward: isForward)
-            )
-        case .none:
-            .identity
-        }
-    }
-}
-
-private struct ReaderPageTurn: ViewModifier {
-    let progress: Double
-    let isForward: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .rotation3DEffect(
-                .degrees(progress == 0 ? (isForward ? -82 : 82) : 0),
-                axis: (x: 0, y: 1, z: 0),
-                anchor: isForward ? .leading : .trailing,
-                perspective: 0.72
-            )
-            .opacity(progress)
-            .clipped()
-    }
-}
-
-private struct ReaderPageFlipTransition: ViewModifier, Animatable {
-    var rotation: Double
-    let isForward: Bool
-
-    var animatableData: Double {
-        get { rotation }
-        set { rotation = newValue }
-    }
-
-    init(rotation: Double, isForward: Bool) {
-        self.rotation = rotation
-        self.isForward = isForward
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .rotation3DEffect(
-                .degrees(rotation),
-                axis: (x: 1, y: 0, z: 0),
-                anchor: isForward ? .bottom : .top,
-                perspective: 0.72
-            )
-            .shadow(
-                color: .black.opacity(min(abs(rotation) / 88, 1) * 0.18),
-                radius: 12,
-                x: 0,
-                y: isForward ? -5 : 5
-            )
-            .clipped()
     }
 }
 
