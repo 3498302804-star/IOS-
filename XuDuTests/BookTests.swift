@@ -505,6 +505,134 @@ final class BookTests: XCTestCase {
         XCTAssertTrue(BookSearch.search(query: " \n\t", chapters: chapters, chapterTitles: []).isEmpty)
     }
 
+    func testBookSearchWaitsBeforeReadingChaptersAndPreservesMatchPositions() async throws {
+        let chapters = [["Apple apple", "😀APPLE"], ["中Apple文", "另一段"]]
+        var reads: [Int] = []
+        var didWait = false
+        let results = try await BookSearch.run(
+            query: " apple ",
+            chapterTitles: ["第一章", "第二章"],
+            sleep: { delay in
+                XCTAssertEqual(delay, .milliseconds(250))
+                XCTAssertTrue(reads.isEmpty)
+                didWait = true
+            },
+            loadChapter: { index in
+                XCTAssertTrue(didWait)
+                reads.append(index)
+                return chapters[index]
+            }
+        )
+
+        XCTAssertEqual(reads, [0, 1])
+        XCTAssertEqual(results.map(\.position), [
+            ReadingPosition(chapter: 0, paragraph: 0, offset: 0),
+            ReadingPosition(chapter: 0, paragraph: 0, offset: 6),
+            ReadingPosition(chapter: 0, paragraph: 1, offset: 2),
+            ReadingPosition(chapter: 1, paragraph: 0, offset: 1)
+        ])
+        XCTAssertEqual(results.map(\.matchLength), [5, 5, 5, 5])
+        XCTAssertEqual(results.last?.chapterTitle, "第二章")
+        XCTAssertEqual(results.last?.excerpt, "中Apple文")
+    }
+
+    func testBookSearchDoesNotReadWhenDelayIsCancelled() async {
+        do {
+            _ = try await BookSearch.run(
+                query: "关键词",
+                chapterTitles: ["第一章"],
+                sleep: { _ in throw CancellationError() },
+                loadChapter: { _ in
+                    XCTFail("延迟取消后不应读取章节")
+                    return []
+                }
+            )
+            XCTFail("应向上传递取消错误")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("收到非取消错误：\(error)")
+        }
+    }
+
+    func testBookSearchStopsReadingAfterCancellationDuringScan() async {
+        let scan = Task {
+            var reads: [Int] = []
+            do {
+                _ = try await BookSearch.run(
+                    query: "关键词",
+                    chapterTitles: ["第一章", "第二章"],
+                    sleep: { _ in },
+                    loadChapter: { index in
+                        reads.append(index)
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        return ["关键词"]
+                    }
+                )
+                XCTFail("取消后不应返回部分搜索结果")
+            } catch is CancellationError {
+            } catch {
+                XCTFail("收到非取消错误：\(error)")
+            }
+            return reads
+        }
+
+        let reads = await scan.value
+        XCTAssertEqual(reads, [0])
+    }
+
+    func testBookSearchSkipsDelayAndReadForWhitespace() async throws {
+        let results = try await BookSearch.run(
+            query: " \n\t",
+            chapterTitles: ["第一章"],
+            sleep: { _ in XCTFail("空白查询不应等待") },
+            loadChapter: { _ in
+                XCTFail("空白查询不应读取章节")
+                return []
+            }
+        )
+
+        XCTAssertTrue(results.isEmpty)
+    }
+
+    func testBookSearchPropagatesReadFailureWithoutScanningRemainingChapters() async throws {
+        enum ReadError: Error, Equatable { case missingChapter }
+
+        let titles = ["第一章", "第二章", "第三章"]
+        var reads: [Int] = []
+        do {
+            _ = try await BookSearch.run(
+                query: "关键词",
+                chapterTitles: titles,
+                sleep: { _ in },
+                loadChapter: { index in
+                    reads.append(index)
+                    if index == 1 { throw ReadError.missingChapter }
+                    return ["关键词"]
+                }
+            )
+            XCTFail("章节读取失败后不应返回不完整的结果")
+        } catch {
+            XCTAssertEqual(error as? ReadError, .missingChapter)
+        }
+        XCTAssertEqual(reads, [0, 1])
+
+        reads.removeAll()
+        let retry = try await BookSearch.run(query: "关键词", chapterTitles: titles, sleep: { _ in }) { index in
+            reads.append(index)
+            return ["关键词"]
+        }
+        XCTAssertEqual(reads, [0, 1, 2])
+        XCTAssertEqual(retry.map(\.position.chapter), [0, 1, 2])
+    }
+
+    func testBookSearchRejectsResultsForChangedOrClearedQueryBeforeGenerationChanges() {
+        let input = BookSearchInput(query: "apple", bookID: UUID(), chapterTitles: ["第一章"])
+        XCTAssertTrue(input.matches(query: " apple "))
+        XCTAssertFalse(input.matches(query: "apples"))
+        XCTAssertFalse(input.matches(query: ""))
+        XCTAssertFalse(input.matches(query: " \n\t"))
+    }
+
     func testSearchHighlightClipsTheMatchToTheVisibleTextRange() {
         let paragraphs = ["甲😀", "北冥有鱼"]
         let highlight = ReaderSearchHighlight(position: ReadingPosition(chapter: 1, paragraph: 1), length: 4)

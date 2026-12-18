@@ -48,7 +48,6 @@ struct BookSearchView: View {
             .navigationTitle("搜索整本书")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "输入关键词")
-            .onChange(of: query) { _, _ in search() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
