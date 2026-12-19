@@ -7,6 +7,40 @@ permissions:
   contents: read
 
 jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Run tests on an available iPhone simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          iphones = [(tuple(map(int, runtime.split("iOS-")[-1].split("-"))), d["udid"]) for runtime, group in devices.items() if ".iOS-" in runtime for d in group if d["name"].startswith("iPhone")]
+          if not iphones: sys.exit("No available iPhone simulator")
+          print(max(iphones, key=lambda item: item[0])[1])')
+          xcrun simctl bootstatus "$device" -b
+          xcodebuild test -project XuDu.xcodeproj -scheme XuDu -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/ReaderTests.xcresult" \
+            | tee "$RUNNER_TEMP/reader-tests.log"
+          grep -E 'Test Case .*testHostedPageTurnsActuallyMoveOnScreen.* passed' "$RUNNER_TEMP/reader-tests.log"
+          grep -E 'Test Case .*test(PendingOrFailedChapter|LiveReaderProgress|SlowAutoReading|AutoReadingAccounts|RestylingIncoming|JumpDuringTurn|HostedPageTurns).* passed|Executed .* tests?, with' "$RUNNER_TEMP/reader-tests.log" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReaderTests
+          path: ${{ runner.temp }}/reader-tests.log
+          retention-days: 7
+
   build:
     runs-on: macos-latest
 
@@ -34,7 +68,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/XuDu.app" "$RUNNER_TEMP/Payload/XuDu.app"
+          test -s "$RUNNER_TEMP/Payload/XuDu.app/XuDu"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RUNNER_TEMP/Payload/XuDu.app/Info.plist" >> "$GITHUB_STEP_SUMMARY"
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/Payload" "$GITHUB_WORKSPACE/XuDu-unsigned.ipa"
+          unzip -tq "$GITHUB_WORKSPACE/XuDu-unsigned.ipa"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
