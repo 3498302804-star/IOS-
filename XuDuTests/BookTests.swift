@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 import UIKit
 import UniformTypeIdentifiers
@@ -151,6 +152,30 @@ final class BookTests: XCTestCase {
         })
     }
 
+    func testPendingOrFailedChapterCannotOverwriteDisplayedPosition() {
+        let visible = ReadingPosition(chapter: 1, paragraph: 80, offset: 7)
+        var progress = ReaderDisplayedPosition(position: visible)
+        let queuedSave = progress.position
+        let loading = ReadingPosition(chapter: 2)
+        progress.record(loading, displayedChapter: 1)
+        XCTAssertEqual(progress.position, visible)
+        progress.record(loading, displayedChapter: nil)
+        XCTAssertEqual(progress.position, visible)
+        let landed = ReadingPosition(chapter: 0, paragraph: 95)
+        progress.record(landed, displayedChapter: 0)
+        XCTAssertEqual(progress.position, landed)
+        XCTAssertEqual(queuedSave, visible)
+    }
+
+    func testLiveReaderProgressDoesNotRequirePublishingTheLibrary() {
+        let book = Book(id: UUID(), title: "序读", author: nil, format: .txt,
+                        chapterTitles: ["甲", "乙"], chapterParagraphCounts: [2, 8],
+                        totalParagraphCount: 10, createdAt: Date(), lastOpenedAt: nil,
+                        position: ReadingPosition(chapter: 0))
+        XCTAssertEqual(book.progress(at: ReadingPosition(chapter: 1, paragraph: 2)), 0.5)
+        XCTAssertEqual(book.progress, 0, "未打开的书在书架上仍应显示未开始")
+    }
+
     func testReadingProgressCanDisplayPageNumberOrPercentage() {
         XCTAssertEqual(
             ReadingProgressDisplay.page.value(page: 3, pageCount: 12, progress: 0.5),
@@ -216,6 +241,44 @@ final class BookTests: XCTestCase {
             ReaderAutoScroll.advance(offset: 0, viewportHeight: 600, contentHeight: 2_000, elapsed: 1, interval: 3),
             .scroll(to: 170)
         )
+    }
+
+    func testSlowAutoReadingRetainsSubpixelTravelAndResetsAfterPause() {
+        for rate in [60, 120] {
+            var motion = ReaderScrollMotion()
+            var visibleY = 0.0
+            for frame in 1...rate {
+                let target = Double(frame) / Double(rate)
+                let step = motion.advance(
+                    visibleOffset: visibleY, viewportHeight: 400, contentHeight: 2_000,
+                    timestamp: target - 1 / Double(rate), targetTimestamp: target, interval: 20
+                )
+                guard case .scroll(let y)? = step else { return XCTFail("章节中途不应停止") }
+                visibleY = (y * 2).rounded() / 2
+            }
+            XCTAssertEqual(visibleY, 17, accuracy: 0.001)
+            motion = ReaderScrollMotion()
+            let next = motion.advance(visibleOffset: 300, viewportHeight: 600, contentHeight: 2_000,
+                                      timestamp: 9, targetTimestamp: 9.02, interval: 30)
+            guard case .scroll(let y)? = next else { return XCTFail("应从手动位置继续") }
+            XCTAssertEqual(y, 300.34, accuracy: 0.001)
+        }
+    }
+
+    func testAutoReadingAccountsForSkippedFramesWithoutCatchingUpAfterLongStalls() {
+        var motion = ReaderScrollMotion()
+        var visibleY = 0.0
+        func tick(_ t: Double) -> Double? {
+            let step = motion.advance(visibleOffset: visibleY, viewportHeight: 600, contentHeight: 2_000,
+                                      timestamp: t - 0.01, targetTimestamp: t, interval: 3)
+            guard case .scroll(let y)? = step else { return nil }
+            visibleY = y
+            return y
+        }
+        XCTAssertEqual(tick(1) ?? -1, 1.7, accuracy: 0.001)
+        XCTAssertEqual(tick(1.03) ?? -1, 6.8, accuracy: 0.001)
+        XCTAssertNil(tick(1.03))
+        XCTAssertEqual(tick(5) ?? -1, 15.3, accuracy: 0.001)
     }
 
     func testContinuousAutoScrollClampsAtChapterEndAndRejectsInvalidTiming() {
@@ -744,6 +807,59 @@ final class BookTests: XCTestCase {
     }
 
     @MainActor
+    func testHostedPageTurnsActuallyMoveOnScreen() async throws {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }) else {
+            throw XCTSkip("需要前台 iOS 测试窗口")
+        }
+        guard !UIAccessibility.isReduceMotionEnabled else { throw XCTSkip("系统已要求禁用动画") }
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func findContainer(in view: UIView) -> ReaderPageTurnView.PageTurnContainer? {
+            if let container = view as? ReaderPageTurnView.PageTurnContainer { return container }
+            for child in view.subviews {
+                if let found = findContainer(in: child) { return found }
+            }
+            return nil
+        }
+        for style in [ReaderTurnStyle.pageCurl, .cover, .slide] {
+            func page(_ sequence: Int) -> ReaderPageTurnView {
+                ReaderPageTurnView(text: NSAttributedString(string: sequence == 0 ? "旧页" : "新页"),
+                                   backgroundColor: .white, pageInset: 24, turnSequence: sequence,
+                                   style: style, isForward: true)
+            }
+            let host = UIHostingController(rootView: page(0))
+            window.rootViewController = host
+            window.isHidden = false
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            let container = try XCTUnwrap(findContainer(in: host.view))
+            let old = try XCTUnwrap(container.subviews.first)
+            XCTAssertGreaterThan(container.bounds.width, 1)
+            host.rootView = page(1)
+            // 只在实际渲染层上观察中间帧，不能用“动画对象已创建”代替动画可见。
+            var sawMotion = false
+            for _ in 0..<50 {
+                try await Task.sleep(for: .milliseconds(12))
+                guard let incoming = container.subviews.first(where: { $0 !== old }),
+                      let a = old.layer.presentation()?.transform,
+                      let b = incoming.layer.presentation()?.transform else { continue }
+                switch style {
+                case .pageCurl: sawMotion = abs(a.m13) > 0.05 && abs(a.m11) > 0.05
+                case .cover: sawMotion = abs(a.m41) < 1 && b.m41 > 1 && b.m41 < container.bounds.width - 1
+                case .slide: sawMotion = a.m41 < -1 && b.m41 > 1
+                default: break
+                }
+                if sawMotion { break }
+            }
+            XCTAssertTrue(sawMotion, "\(style.title)未观察到预期中间帧")
+            try await Task.sleep(for: .milliseconds(550))
+            XCTAssertEqual(container.subviews.count, 1)
+            XCTAssertEqual((container.subviews.first as? UITextView)?.text, "新页")
+        }
+    }
+
+    @MainActor
     func testPageTurnContainerUsesDifferentLayersForEachEffect() throws {
         for forward in [true, false] {
             for style in [ReaderTurnStyle.pageCurl, .cover, .slide, .none] {
@@ -791,6 +907,49 @@ final class BookTests: XCTestCase {
                 XCTAssertTrue(newPage.layer.animationKeys()?.isEmpty ?? true)
             }
         }
+    }
+
+    @MainActor
+    func testRestylingIncomingTextDoesNotEndTurnBeforeNextFrame() throws {
+        for style in [ReaderTurnStyle.pageCurl, .cover, .slide] {
+            let container = ReaderPageTurnView.PageTurnContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            func display(_ sequence: Int, _ text: String, _ color: UIColor, reduced: Bool = false) {
+                container.display(ReaderPageTurnView(
+                    text: NSAttributedString(string: text, attributes: [.foregroundColor: color]),
+                    backgroundColor: .white, pageInset: 24, turnSequence: sequence,
+                    style: style, isForward: true
+                ), reduceMotion: reduced)
+            }
+            display(0, "旧页", .black)
+            let old = try XCTUnwrap(container.subviews.first)
+            display(1, "新页", .black)
+            let incoming = try XCTUnwrap(container.subviews.first { $0 !== old } as? UITextView)
+            display(1, "新页", .blue)
+            display(1, "新页", .blue)
+            XCTAssertEqual(container.subviews.count, 2, style.title)
+            XCTAssertTrue(old.superview === container)
+            XCTAssertTrue(incoming.superview === container)
+            XCTAssertEqual(incoming.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .blue)
+            let moving = style == .pageCurl ? old : incoming
+            XCTAssertNotNil(moving.layer.animation(forKey: "readerTurn.transform"), style.title)
+            display(1, "新页", .blue, reduced: true)
+            XCTAssertEqual(container.subviews.count, 1)
+            XCTAssertNil(moving.layer.animation(forKey: "readerTurn.transform"))
+        }
+    }
+
+    @MainActor
+    func testJumpDuringTurnReplacesThePageWithoutAnimatingAgain() {
+        let container = ReaderPageTurnView.PageTurnContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        for (sequence, text) in [(0, "旧页"), (1, "新页"), (1, "搜索定位")] {
+            container.display(ReaderPageTurnView(
+                text: NSAttributedString(string: text), backgroundColor: .white, pageInset: 24,
+                turnSequence: sequence, style: .slide, isForward: true
+            ), reduceMotion: false)
+        }
+        XCTAssertEqual(container.subviews.count, 1)
+        XCTAssertEqual((container.subviews.first as? UITextView)?.text, "搜索定位")
+        XCTAssertNil(container.subviews.first?.layer.animation(forKey: "readerTurn.transform"))
     }
 
     func testContinuousChapterOffsetIndexMatchesExistingUTF16Mapping() {

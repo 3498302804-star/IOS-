@@ -1,6 +1,10 @@
 import SwiftUI
 import UIKit
 
+extension UITextView {
+    var isScrollInProgress: Bool { isTracking || isDragging || isDecelerating }
+}
+
 struct ReaderContinuousTextView: UIViewRepresentable {
     let paragraphs: [String]
     let chapter: Int
@@ -132,6 +136,7 @@ struct ReaderContinuousTextView: UIViewRepresentable {
         private var displayLink: CADisplayLink?
         private var displayLinkProxy: DisplayLinkProxy?
         private var interval: Double = 0
+        private var motion = ReaderScrollMotion()
         private var onChapterEnd: (() -> Void)?
 
         func attach(to textView: UITextView) {
@@ -156,20 +161,26 @@ struct ReaderContinuousTextView: UIViewRepresentable {
             displayLink = nil
             displayLinkProxy = nil
             interval = 0
+            motion = ReaderScrollMotion()
             onChapterEnd = nil
         }
 
         fileprivate func advance(_ link: CADisplayLink) {
+            guard link === displayLink else { return }
             guard let textView, interval > 0 else {
                 stop()
                 return
             }
-            let elapsed = link.targetTimestamp - link.timestamp
-            switch ReaderAutoScroll.advance(
-                offset: Double(textView.contentOffset.y),
+            // 手指按下但还未越过拖动阈值时，原生滚动也应优先。
+            guard !textView.isScrollInProgress else {
+                motion = ReaderScrollMotion()
+                return
+            }
+            switch motion.advance(
+                visibleOffset: Double(textView.contentOffset.y),
                 viewportHeight: Double(textView.bounds.height),
                 contentHeight: Double(textView.contentSize.height),
-                elapsed: elapsed,
+                timestamp: link.timestamp, targetTimestamp: link.targetTimestamp,
                 interval: interval
             ) {
             case .scroll(let y):
@@ -221,7 +232,7 @@ struct ReaderContinuousTextView: UIViewRepresentable {
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard let textView = scrollView as? UITextView,
-                  !textView.isTracking, !textView.isDragging, !textView.isDecelerating else { return }
+                  !textView.isScrollInProgress else { return }
             // 原生手势/减速路径不做 TextKit 命中查询；自动滚动只低频同步阅读位置。
             let now = CACurrentMediaTime()
             guard now - lastPositionReportTime >= 0.4 else { return }

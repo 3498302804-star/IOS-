@@ -31,6 +31,7 @@ struct ReaderView: View {
     @State private var currentChapter: Int
     @State private var currentParagraph: Int
     @State private var currentOffset: Int
+    @State private var displayedPosition: ReaderDisplayedPosition
     @State private var continuousScrollPosition: ReadingPosition?
     @State private var currentPageIndex = 0
     @State private var pages: [ReaderPaginationPage] = []
@@ -181,6 +182,7 @@ struct ReaderView: View {
         ))
         _currentParagraph = State(initialValue: max(book.position.paragraph, 0))
         _currentOffset = State(initialValue: max(book.position.offset, 0))
+        _displayedPosition = State(initialValue: ReaderDisplayedPosition(position: book.position))
     }
 
     var body: some View {
@@ -905,7 +907,8 @@ struct ReaderView: View {
     }
 
     private var currentBookProgress: Double {
-        library.books.first(where: { $0.id == book.id })?.progress ?? book.progress
+        // 页脚直接使用当前阅读位置，不必在每次翻页时先发布整个书架。
+        return book.progress(at: displayedPosition.position)
     }
 
     private var displayedPageCount: Int {
@@ -915,8 +918,9 @@ struct ReaderView: View {
     private func persistReadingPosition() {
         readingPositionPersistenceTask?.cancel()
         readingPositionPersistenceTask = nil
-        continuousScrollPosition = currentReadingPosition
-        library.updatePosition(currentReadingPosition, for: book.id)
+        displayedPosition.record(currentReadingPosition, displayedChapter: displayedChapter)
+        if displayedChapter == currentChapter { continuousScrollPosition = currentReadingPosition }
+        library.updatePosition(displayedPosition.position, for: book.id)
     }
 
     private func show(position: ReadingPosition) {
@@ -1074,21 +1078,25 @@ struct ReaderView: View {
         currentParagraph = position.paragraph
         currentOffset = position.offset
         continuousScrollPosition = position
-        library.updatePosition(currentReadingPosition, for: book.id, persist: false)
         scheduleReadingPositionPersistence()
     }
 
     private func scheduleReadingPositionPersistence() {
+        displayedPosition.record(currentReadingPosition, displayedChapter: displayedChapter)
+        let positionToSave = displayedPosition.position
         readingPositionPersistenceTask?.cancel()
         readingPositionPersistenceTask = Task { @MainActor in
             do {
-                try await Task.sleep(for: .milliseconds(500))
+                // 上次松手时排队的同步写盘，不应落在下一次拖动或惯性滑动中。
+                repeat {
+                    try await Task.sleep(for: .milliseconds(500))
+                } while isContinuousReading && continuousTextView?.isScrollInProgress == true
             } catch {
                 return
             }
             guard !Task.isCancelled else { return }
             readingPositionPersistenceTask = nil
-            library.updatePosition(currentReadingPosition, for: book.id)
+            library.updatePosition(positionToSave, for: book.id)
         }
     }
 
@@ -1321,9 +1329,8 @@ struct ReaderView: View {
             readingPositionPersistenceTask?.cancel()
             readingPositionPersistenceTask = nil
             let targetPageIndex = shouldLandAtEnd ? result.pages.count - 1 : pageIndex(for: savedPosition, in: result.pages)
-            if let displayedChapter, displayedChapter != configuration.chapter, !pages.isEmpty {
-                pageTurnSequence &+= 1
-            }
+            let isChapterTurn = displayedChapter != nil && displayedChapter != configuration.chapter && !pages.isEmpty
+            if isChapterTurn { pageTurnSequence &+= 1 }
             currentPageIndex = max(targetPageIndex, 0)
             paragraphs = result.paragraphs
             pages = result.pages
@@ -1334,7 +1341,12 @@ struct ReaderView: View {
             currentOffset = result.pages[currentPageIndex].position.offset
             syncBackgroundWithTheme()
             autoAdvancePendingChapter = nil
-            persistReadingPosition()
+            if isChapterTurn {
+                continuousScrollPosition = currentReadingPosition
+                scheduleReadingPositionPersistence()
+            } else {
+                persistReadingPosition()
+            }
         }
     }
 

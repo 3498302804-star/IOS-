@@ -26,6 +26,8 @@ struct ReaderPageTurnView: UIViewRepresentable {
     final class PageTurnContainer: UIView {
         private var currentPage: UITextView?
         private var outgoingPage: UITextView?
+        // UITextView 会规范化文字属性；判断重复渲染时应比较两次输入，而非读回排版结果。
+        private var displayedText: NSAttributedString?
         private var displayedSequence: Int?
         private var displayedStyle: ReaderTurnStyle?
         private var displayedInset: CGFloat = 0
@@ -82,13 +84,30 @@ struct ReaderPageTurnView: UIViewRepresentable {
         func display(_ input: ReaderPageTurnView, reduceMotion: Bool? = nil) {
             updatePageGeometry()
             let sequenceChanged = displayedSequence.map { $0 != input.turnSequence } ?? false
-            let textChanged = currentPage?.attributedText?.isEqual(to: input.text) != true
+            let textChanged = displayedText?.isEqual(to: input.text) != true
             let colorChanged = backgroundColor?.isEqual(input.backgroundColor) != true
             let inset = max(0, input.pageInset)
             let styleChanged = displayedStyle != input.style
+            let reduced = reduceMotion ?? UIAccessibility.isReduceMotionEnabled
+            if reduced, outgoingPage != nil { settleTurn() }
             guard sequenceChanged || textChanged || colorChanged || inset != displayedInset || styleChanged else { return }
 
+            // 翻页期间，SwiftUI 可能再次提交同一页。只刷新新页的样式，不要移除正在播放的图层。
+            if outgoingPage != nil, !sequenceChanged, !styleChanged, inset == displayedInset,
+               displayedText?.string == input.text.string, let page = currentPage {
+                if colorChanged {
+                    backgroundColor = input.backgroundColor
+                    page.backgroundColor = input.backgroundColor
+                }
+                if textChanged {
+                    displayedText = NSAttributedString(attributedString: input.text)
+                    page.attributedText = input.text
+                }
+                return
+            }
+
             settleTurn()
+            displayedText = NSAttributedString(attributedString: input.text)
             displayedSequence = input.turnSequence
             displayedStyle = input.style
             displayedInset = inset
@@ -97,7 +116,7 @@ struct ReaderPageTurnView: UIViewRepresentable {
 
             let animation = input.style.animation(
                 isForward: input.isForward,
-                reduceMotion: reduceMotion ?? UIAccessibility.isReduceMotionEnabled
+                reduceMotion: reduced
             )
             if sequenceChanged, animation.kind != .none,
                bounds.width > 1, bounds.height > 1,

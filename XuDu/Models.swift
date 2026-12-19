@@ -435,6 +435,30 @@ struct ReaderScrollPositionCoalescer {
     }
 }
 
+/// 保留没有显示到整像素的位移。每次开始或恢复自动阅读时从实际视口重新起步。
+struct ReaderScrollMotion {
+    private var previousTarget: TimeInterval?
+    private var preciseOffset: Double?
+
+    mutating func advance(
+        visibleOffset: Double, viewportHeight: Double, contentHeight: Double,
+        timestamp: TimeInterval, targetTimestamp: TimeInterval, interval: Double
+    ) -> ReaderAutoScroll? {
+        let elapsed = targetTimestamp - (previousTarget ?? timestamp)
+        guard elapsed.isFinite, elapsed > 0, visibleOffset.isFinite else { return nil }
+        // 超过半点的偏差不是屏幕像素舍入，通常是搜索定位或重新排版。
+        let previous = preciseOffset ?? visibleOffset
+        let position = abs(previous - visibleOffset) <= 0.5 ? previous : visibleOffset
+        guard let step = ReaderAutoScroll.advance(
+            offset: position, viewportHeight: viewportHeight, contentHeight: contentHeight,
+            elapsed: min(elapsed, 0.05), interval: interval
+        ) else { return nil }
+        previousTarget = targetTimestamp
+        if case .scroll(let y) = step { preciseOffset = y }
+        return step
+    }
+}
+
 enum ReaderAutoScroll: Equatable {
     case scroll(to: Double)
     case chapterEnd
@@ -704,6 +728,18 @@ struct ReadingPosition: Codable, Equatable, Sendable {
     }
 }
 
+/// 请求切章时目标章节会先变化，页脚和存档只跟随已显示的正文。
+struct ReaderDisplayedPosition {
+    private(set) var position: ReadingPosition
+
+    init(position: ReadingPosition) { self.position = position }
+
+    mutating func record(_ candidate: ReadingPosition, displayedChapter: Int?) {
+        guard candidate.chapter == displayedChapter else { return }
+        position = candidate
+    }
+}
+
 struct ReadingBookmark: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let position: ReadingPosition
@@ -752,7 +788,11 @@ struct Book: Codable, Identifiable, Equatable, Sendable {
     }
 
     var progress: Double {
-        guard lastOpenedAt != nil, totalParagraphCount > 0, chapterCount > 0 else { return 0 }
+        lastOpenedAt == nil ? 0 : progress(at: position)
+    }
+
+    func progress(at position: ReadingPosition) -> Double {
+        guard totalParagraphCount > 0, chapterCount > 0 else { return 0 }
         let chapter = min(max(position.chapter, 0), chapterCount - 1)
         let paragraphsInChapter = chapterParagraphCounts[safe: chapter] ?? 0
         let completedBeforeChapter = chapterParagraphCounts
