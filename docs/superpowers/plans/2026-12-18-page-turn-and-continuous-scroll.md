@@ -71,5 +71,5 @@
 - [x] 在 `ReaderContinuousTextView.AutoScrollController` 中按间隔创建 `CADisplayLink`，通过新模型增量设置 `UITextView` 的 contentOffset；测试屏幕无关的帧计算仍留在 `ReaderAutoScroll`。
 - [x] 将控制器绑定至 ReaderView 当前连续文本视图；上下自动阅读开启时启动，暂停、改速、换模式、切章加载、后台/退出时停止；新章节载入后如仍为自动阅读状态再启动。手动拖动开始时暂停自动阅读；末章读完停止。
 - [x] 更新间隔设置的可见文案和 accessibility label：水平模式保留“每 N 秒”翻页语义；上下模式说明每 N 秒连续滚过 85% 屏高。
-- [ ] 执行 `BookTests` 全套；模拟器检查手指快速短滑/长滑的惯性、自动阅读速度 3/20 秒、手动拖动暂停、章节末切换及末章停止。Windows 缺 Xcode 时明确记录。
-- [ ] 生成独立的新 ZIP，包含原项目文件与两份本次设计/计划；验证 ZIP CRC、项目配置 XML/Plist/JSON 和包含的文件内容。旧源码 ZIP 保持原样。
+- [ ] **未运行：** `BookTests` XCTest 与模拟器交互无法在当前 Windows/Xcode 缺失环境运行；14 个 Swift 文件已通过 Tree-sitter 语法解析（非类型检查）。四种动画视觉、Reduce Motion、手动惯性、自动阅读速度及章节边界均待 macOS/iOS 设备验证。
+- [x] 生成独立 ZIP，包含原项目文件与本次两份设计/计划；CRC、项目配置 XML/Plist/JSON 和逐文件内容校验通过。旧源码 ZIP 保持原样。

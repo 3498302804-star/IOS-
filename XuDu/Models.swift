@@ -96,13 +96,13 @@ enum ReaderTurnStyle: String, CaseIterable, Identifiable {
         }
         switch self {
         case .pageCurl:
-            ReaderTurnAnimation(kind: .pageCurl, direction: direction, duration: 0.46)
+            return ReaderTurnAnimation(kind: .pageCurl, direction: direction, duration: 0.46)
         case .cover:
-            ReaderTurnAnimation(kind: .cover, direction: direction, duration: 0.34)
+            return ReaderTurnAnimation(kind: .cover, direction: direction, duration: 0.34)
         case .slide:
-            ReaderTurnAnimation(kind: .slide, direction: direction, duration: 0.28)
+            return ReaderTurnAnimation(kind: .slide, direction: direction, duration: 0.28)
         case .vertical, .none:
-            ReaderTurnAnimation(kind: .none, direction: direction, duration: 0)
+            return ReaderTurnAnimation(kind: .none, direction: direction, duration: 0)
         }
     }
 
@@ -330,6 +330,36 @@ enum ReaderTextPositionMap {
     }
 }
 
+struct ReaderChapterOffsetIndex {
+    private let starts: [Int]
+    private let documentEnd: Int
+
+    init(paragraphs: [String]) {
+        var starts: [Int] = []
+        starts.reserveCapacity(paragraphs.count)
+        var nextStart = 0
+        for paragraph in paragraphs {
+            starts.append(nextStart)
+            nextStart += paragraph.utf16.count + 1
+        }
+        self.starts = starts
+        documentEnd = max(0, nextStart - 1)
+    }
+
+    func position(forUTF16Offset offset: Int, chapter: Int) -> ReadingPosition {
+        guard !starts.isEmpty else { return ReadingPosition(chapter: chapter) }
+        let boundedOffset = min(max(offset, 0), documentEnd)
+        var lower = 0
+        var upper = starts.count
+        while lower + 1 < upper {
+            let middle = lower + (upper - lower) / 2
+            if starts[middle] <= boundedOffset { lower = middle }
+            else { upper = middle }
+        }
+        return ReadingPosition(chapter: chapter, paragraph: lower, offset: boundedOffset - starts[lower])
+    }
+}
+
 enum ScreenBrightnessPolicy {
     static func target(brightness: Double, eyeProtection: Bool) -> Double {
         let boundedBrightness = min(max(brightness, 0), 1)
@@ -375,6 +405,23 @@ struct ReaderTextRenderKey: Equatable {
     let highlight: ReaderSearchHighlight?
 }
 
+/// 短暂停留后保存；连续阅读时从第一次未保存的移动起算，避免反复延后。
+struct ReaderSaveWindow {
+    private var latestDeadline: ContinuousClock.Instant?
+    private var deadline: ContinuousClock.Instant?
+
+    mutating func record(at now: ContinuousClock.Instant = ContinuousClock().now) {
+        let limit = latestDeadline ?? now.advanced(by: .seconds(10))
+        latestDeadline = limit
+        deadline = min(limit, now.advanced(by: .milliseconds(500)))
+    }
+
+    func delay(at now: ContinuousClock.Instant = ContinuousClock().now) -> Duration {
+        guard let deadline else { return .zero }
+        return max(.zero, now.duration(to: deadline))
+    }
+}
+
 struct ReaderScrollPositionCoalescer {
     private(set) var lastEmittedPosition: ReadingPosition
     private var pendingPosition: ReadingPosition?
@@ -402,6 +449,30 @@ struct ReaderScrollPositionCoalescer {
     mutating func reset(to position: ReadingPosition) {
         lastEmittedPosition = position
         pendingPosition = nil
+    }
+}
+
+/// 保留没有显示到整像素的位移。每次开始或恢复自动阅读时从实际视口重新起步。
+struct ReaderScrollMotion {
+    private var previousTarget: TimeInterval?
+    private var preciseOffset: Double?
+
+    mutating func advance(
+        visibleOffset: Double, viewportHeight: Double, contentHeight: Double,
+        timestamp: TimeInterval, targetTimestamp: TimeInterval, interval: Double
+    ) -> ReaderAutoScroll? {
+        let elapsed = targetTimestamp - (previousTarget ?? timestamp)
+        guard elapsed.isFinite, elapsed > 0, visibleOffset.isFinite else { return nil }
+        // 超过半点的偏差不是屏幕像素舍入，通常是搜索定位或重新排版。
+        let previous = preciseOffset ?? visibleOffset
+        let position = abs(previous - visibleOffset) <= 0.5 ? previous : visibleOffset
+        guard let step = ReaderAutoScroll.advance(
+            offset: position, viewportHeight: viewportHeight, contentHeight: contentHeight,
+            elapsed: min(elapsed, 0.05), interval: interval
+        ) else { return nil }
+        previousTarget = targetTimestamp
+        if case .scroll(let y) = step { preciseOffset = y }
+        return step
     }
 }
 
@@ -674,6 +745,18 @@ struct ReadingPosition: Codable, Equatable, Sendable {
     }
 }
 
+/// 请求切章时目标章节会先变化，页脚和存档只跟随已显示的正文。
+struct ReaderDisplayedPosition {
+    private(set) var position: ReadingPosition
+
+    init(position: ReadingPosition) { self.position = position }
+
+    mutating func record(_ candidate: ReadingPosition, displayedChapter: Int?) {
+        guard candidate.chapter == displayedChapter else { return }
+        position = candidate
+    }
+}
+
 struct ReadingBookmark: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let position: ReadingPosition
@@ -722,7 +805,11 @@ struct Book: Codable, Identifiable, Equatable, Sendable {
     }
 
     var progress: Double {
-        guard lastOpenedAt != nil, totalParagraphCount > 0, chapterCount > 0 else { return 0 }
+        lastOpenedAt == nil ? 0 : progress(at: position)
+    }
+
+    func progress(at position: ReadingPosition) -> Double {
+        guard totalParagraphCount > 0, chapterCount > 0 else { return 0 }
         let chapter = min(max(position.chapter, 0), chapterCount - 1)
         let paragraphsInChapter = chapterParagraphCounts[safe: chapter] ?? 0
         let completedBeforeChapter = chapterParagraphCounts
