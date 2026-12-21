@@ -265,6 +265,80 @@ final class BookTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAutoReadingMovesTextEveryFrameEvenBelowOnePixel() {
+        let view = UITextView(usingTextLayoutManager: false)
+        view.frame = CGRect(x: 0, y: 0, width: 320, height: 400)
+        view.text = String(repeating: "自动阅读\n", count: 200)
+        view.layoutIfNeeded()
+        let controller = ReaderContinuousTextView.AutoScrollController()
+        controller.attach(to: view)
+        for rate in [60, 120] {
+            view.setContentOffset(.zero, animated: false)
+            controller.start(interval: 20) { XCTFail("未到章末") }
+            let dt = 1.0 / Double(rate)
+            for i in 1...rate {
+                controller.advance(timestamp: Double(i - 1) * dt, targetTimestamp: Double(i) * dt)
+                // 原生视口减去文字的图层平移，才是合成后读者看到的位置。
+                let y = view.contentOffset.y - view.layer.sublayerTransform.m42
+                XCTAssertEqual(y, CGFloat(i) * 17 / CGFloat(rate), accuracy: 0.0001)
+                XCTAssertLessThanOrEqual(abs(view.layer.sublayerTransform.m42), 0.5)
+            }
+            controller.advance(timestamp: 1, targetTimestamp: 1 + dt)
+            controller.stop()
+            XCTAssertTrue(CATransform3DIsIdentity(view.layer.sublayerTransform))
+            XCTAssertEqual(view.contentOffset.y, 17 + 17 * CGFloat(dt), accuracy: 0.5)
+        }
+    }
+
+    private final class TouchTextView: UITextView {
+        var fingerDown = false
+        override var isTracking: Bool { fingerDown || super.isTracking }
+    }
+
+    @MainActor
+    func testAutoReadingReleasesFractionalOffsetWhenFingerTakesOver() {
+        let view = TouchTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 400), textContainer: nil)
+        view.text = String(repeating: "手指接管\n", count: 200)
+        view.layoutIfNeeded()
+        let controller = ReaderContinuousTextView.AutoScrollController()
+        controller.attach(to: view)
+        controller.start(interval: 20) { XCTFail("未到章末") }
+        defer { controller.stop() }
+        controller.advance(timestamp: 0, targetTimestamp: 0.01)
+        XCTAssertNotEqual(view.layer.sublayerTransform.m42, 0)
+        view.fingerDown = true
+        view.contentOffset.y = 80
+        controller.advance(timestamp: 0.01, targetTimestamp: 0.02)
+        XCTAssertTrue(CATransform3DIsIdentity(view.layer.sublayerTransform))
+        XCTAssertEqual(view.contentOffset.y, 80, accuracy: 0.001)
+        view.fingerDown = false
+        controller.advance(timestamp: 0.04, targetTimestamp: 0.05)
+        XCTAssertEqual(view.contentOffset.y - view.layer.sublayerTransform.m42, 80.17, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testAutoReadingHandsOffAtBottomOnlyOnce() {
+        let view = UITextView(usingTextLayoutManager: false)
+        view.frame = CGRect(x: 0, y: 0, width: 320, height: 400)
+        view.text = String(repeating: "接近章末\n", count: 200)
+        view.layoutIfNeeded()
+        let bottom = view.contentSize.height - view.bounds.height
+        XCTAssertGreaterThan(bottom, 1)
+        view.contentOffset.y = bottom - 1
+        let controller = ReaderContinuousTextView.AutoScrollController()
+        controller.attach(to: view)
+        var endings = 0
+        controller.start(interval: 3) { endings += 1 }
+        controller.advance(timestamp: 0, targetTimestamp: 0.016)
+        XCTAssertEqual(view.contentOffset.y, bottom, accuracy: 0.5)
+        XCTAssertEqual(endings, 0)
+        controller.advance(timestamp: 0.016, targetTimestamp: 0.032)
+        controller.advance(timestamp: 0.032, targetTimestamp: 0.048)
+        XCTAssertEqual(endings, 1)
+        XCTAssertTrue(CATransform3DIsIdentity(view.layer.sublayerTransform))
+    }
+
     func testAutoReadingAccountsForSkippedFramesWithoutCatchingUpAfterLongStalls() {
         var motion = ReaderScrollMotion()
         var visibleY = 0.0
@@ -278,7 +352,21 @@ final class BookTests: XCTestCase {
         XCTAssertEqual(tick(1) ?? -1, 1.7, accuracy: 0.001)
         XCTAssertEqual(tick(1.03) ?? -1, 6.8, accuracy: 0.001)
         XCTAssertNil(tick(1.03))
-        XCTAssertEqual(tick(5) ?? -1, 15.3, accuracy: 0.001)
+        // 长停顿后只走本帧的 10ms，不再固定补足 50ms。
+        XCTAssertEqual(tick(5) ?? -1, 8.5, accuracy: 0.001)
+        XCTAssertEqual(tick(5.01) ?? -1, 10.2, accuracy: 0.001)
+    }
+
+    func testAutoReadingStaysConsistentAroundFiftyMillisecondGaps() {
+        var motion = ReaderScrollMotion()
+        var y = 0.0
+        for target in [1.0, 1.05, 1.1, 1.15, 1.20001, 1.25] {
+            let step = motion.advance(visibleOffset: y, viewportHeight: 600, contentHeight: 2_000,
+                                      timestamp: target - 1.0 / 60, targetTimestamp: target, interval: 3)
+            guard case .scroll(let next)? = step else { return XCTFail("应继续滚动") }
+            if target > 1 { XCTAssertEqual(next - y, 8.5, accuracy: 0.005) }
+            y = next
+        }
     }
 
     func testContinuousAutoScrollClampsAtChapterEndAndRejectsInvalidTiming() {
@@ -507,6 +595,17 @@ final class BookTests: XCTestCase {
         window.record(at: start.advanced(by: .milliseconds(250)))
         XCTAssertEqual(window.delay(at: start.advanced(by: .milliseconds(500))), .milliseconds(250))
         XCTAssertEqual(window.delay(at: start.advanced(by: .seconds(1))), .zero)
+    }
+
+    func testSlowAutoReadingDoesNotTreatTimeOnOneLineAsAPause() {
+        let start = ContinuousClock().now
+        var window = ReaderSaveWindow()
+        window.record(at: start)
+        let firstLine = start.advanced(by: .milliseconds(1200))
+        XCTAssertEqual(window.delay(at: firstLine, isAutoScrolling: true), .milliseconds(8800))
+        window.record(at: firstLine)
+        XCTAssertEqual(window.delay(at: firstLine, isAutoScrolling: false), .milliseconds(500))
+        XCTAssertEqual(window.delay(at: start.advanced(by: .seconds(10)), isAutoScrolling: true), .zero)
     }
 
     func testPageLookupFindsLastStartNotAfterBookmark() {

@@ -1,6 +1,14 @@
 # 序读
 
-序读 1.7 是一款简洁的本地小说阅读器。它支持从 iPhone 的“文件”导入 TXT 和未加密 EPUB，书籍、章节和阅读进度都保存在应用沙盒中。
+序读 1.7（Build 11）是一款简洁的本地小说阅读器。它支持从 iPhone 的“文件”导入 TXT 和未加密 EPUB，书籍、章节和阅读进度都保存在应用沙盒中。
+
+## Build 11 自动阅读验证
+
+“上下”模式仍按所选时间滚动约 85% 屏高。原生视口按像素移动，图层补偿不足一个像素的位移。支持 ProMotion 的 iPhone 在自动滚动期间请求高刷新率，实际帧率由系统决定。连续自动滚动时，从首个未保存的位置变化起约 10 秒保存一次，暂停后恢复短延时保存；退出或进入后台仍立即保存。
+
+在 Xcode 中运行 `XuDu` 的完整测试，尤其检查 `testAutoReadingMovesTextEveryFrameEvenBelowOnePixel`、`testAutoReadingAccountsForSkippedFramesWithoutCatchingUpAfterLongStalls`、`testAutoReadingHandsOffAtBottomOnlyOnce` 和 `testSlowAutoReadingDoesNotTreatTimeOnOneLineAsAPause`。这些测试不测量真机屏幕帧率。
+
+实机对照时，在同一台设备上用相同章节、字号、亮度和电量模式分别运行 Build 10 和 11。选择“上下”，用 20 秒档和 3 秒档各读 30 秒，观察细小停顿和突然跳行，用 Instruments 的 Animation Hitches 记录卡顿。再测试拖动暂停、章末衔接、切后台及重开恢复。分别在普通屏和 ProMotion 设备上记录机型、系统版本和测试结果。
 
 ## 当前功能
 
@@ -12,7 +20,7 @@
 - EPUB 按 OPF spine 顺序读取正文，支持相对路径和 URL 编码路径
 - 阅读进度按章节、段落和段内字符偏移恢复
 - 目录自动定位当前章节并显示当前段落进度
-- 上下模式以整章连续滚动阅读，并可按接近一屏的步长自动阅读
+- 上下模式以整章连续滚动阅读，可自动匀速滚动到下一章
 - 支持搜索整本书，跳转后高亮命中并返回搜索前位置
 - 目录、上一章、下一章、点按或左右滑动翻页
 - 可保存书签，并按章节回到对应段落

@@ -598,8 +598,15 @@ struct ReaderView: View {
                 UIApplication.shared.isIdleTimerDisabled = enabled
             }
             .onChange(of: isAutoReading) { _, enabled in
-                if enabled, isContinuousReading { startContinuousAutoReading() }
-                else { continuousAutoScrollController.stop() }
+                if enabled, isContinuousReading {
+                    startContinuousAutoReading()
+                } else {
+                    continuousAutoScrollController.stop()
+                    if !enabled, isContinuousReading {
+                        flushContinuousPosition()
+                        resumeIdleSave()
+                    }
+                }
             }
             .onChange(of: autoAdvanceInterval) { _, _ in
                 if isAutoReading, isContinuousReading { startContinuousAutoReading() }
@@ -703,12 +710,20 @@ struct ReaderView: View {
 
     private func handleScenePhase(_ newPhase: ScenePhase) {
         if newPhase == .background {
+            if isAutoReading { flushContinuousPosition() }
             isAutoReading = false
             continuousAutoScrollController.stop()
             persistReadingPosition()
         } else if newPhase == .active {
             UIApplication.shared.isIdleTimerDisabled = keepScreenOn
         }
+    }
+
+    private func flushContinuousPosition() {
+        guard isContinuousReading, !isPaginating, !chapterRequestPending,
+              let view = continuousTextView, !view.isScrollInProgress,
+              let coordinator = view.delegate as? ReaderContinuousTextView.Coordinator else { return }
+        coordinator.flushPosition(in: view)
     }
 
     private func updateContinuousPosition(_ position: ReadingPosition) {
@@ -859,6 +874,7 @@ struct ReaderView: View {
     }
 
     private func cleanUpReaderState() {
+        if isAutoReading { flushContinuousPosition() }
         isAutoReading = false
         pauseBookSearch()
         continuousAutoScrollController.stop()
@@ -1064,9 +1080,21 @@ struct ReaderView: View {
         if readingPositionPersistenceTask == nil { saveWindow = ReaderSaveWindow() }
         saveWindow.record()
         guard readingPositionPersistenceTask == nil else { return }
+        startPositionSaveTask()
+    }
+
+    private func resumeIdleSave() {
+        // 暂停后即使还在同一行，也不能让旧任务继续等满 10 秒。
+        guard readingPositionPersistenceTask != nil else { return }
+        readingPositionPersistenceTask?.cancel()
+        saveWindow.record()
+        startPositionSaveTask()
+    }
+
+    private func startPositionSaveTask() {
         readingPositionPersistenceTask = Task { @MainActor in
             while !Task.isCancelled {
-                let delay = saveWindow.delay()
+                let delay = saveWindow.delay(isAutoScrolling: isContinuousReading && isAutoReading)
                 let scrolling = isContinuousReading && continuousTextView?.isScrollInProgress == true
                 if delay == .zero, !scrolling {
                     readingPositionPersistenceTask = nil

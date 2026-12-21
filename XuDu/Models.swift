@@ -416,9 +416,10 @@ struct ReaderSaveWindow {
         deadline = min(limit, now.advanced(by: .milliseconds(500)))
     }
 
-    func delay(at now: ContinuousClock.Instant = ContinuousClock().now) -> Duration {
-        guard let deadline else { return .zero }
-        return max(.zero, now.duration(to: deadline))
+    func delay(at now: ContinuousClock.Instant = ContinuousClock().now, isAutoScrolling: Bool = false) -> Duration {
+        // 慢速滚动可能一秒多才换行；同一行没有新位置不代表读者暂停了。
+        guard let due = isAutoScrolling ? latestDeadline : deadline else { return .zero }
+        return max(.zero, now.duration(to: due))
     }
 }
 
@@ -462,13 +463,18 @@ struct ReaderScrollMotion {
         timestamp: TimeInterval, targetTimestamp: TimeInterval, interval: Double
     ) -> ReaderAutoScroll? {
         let elapsed = targetTimestamp - (previousTarget ?? timestamp)
-        guard elapsed.isFinite, elapsed > 0, visibleOffset.isFinite else { return nil }
+        let frameDuration = targetTimestamp - timestamp
+        guard elapsed.isFinite, elapsed > 0, frameDuration.isFinite, frameDuration > 0,
+              visibleOffset.isFinite else { return nil }
+        // 50 ms 内按实际时差走；再长则逐渐减到一帧，避免在临界点突然变速。
+        let recoveryFrame = min(frameDuration, 1.0 / 30)
+        let travelTime = min(elapsed, max(recoveryFrame, 0.1 - elapsed))
         // 超过半点的偏差不是屏幕像素舍入，通常是搜索定位或重新排版。
         let previous = preciseOffset ?? visibleOffset
         let position = abs(previous - visibleOffset) <= 0.5 ? previous : visibleOffset
         guard let step = ReaderAutoScroll.advance(
             offset: position, viewportHeight: viewportHeight, contentHeight: contentHeight,
-            elapsed: min(elapsed, 0.05), interval: interval
+            elapsed: travelTime, interval: interval
         ) else { return nil }
         previousTarget = targetTimestamp
         if case .scroll(let y) = step { preciseOffset = y }

@@ -146,11 +146,16 @@ struct ReaderContinuousTextView: UIViewRepresentable {
 
         func start(interval: Double, onChapterEnd: @escaping () -> Void) {
             stop()
-            guard interval.isFinite, interval > 0, textView != nil else { return }
+            guard interval.isFinite, interval > 0, let textView else { return }
             self.interval = interval
             self.onChapterEnd = onChapterEnd
             let proxy = DisplayLinkProxy(controller: self)
             let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
+            let screen = textView.window?.screen ?? UIScreen.main
+            let maximum = Float(screen.maximumFramesPerSecond)
+            if maximum > 60 {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: maximum, preferred: maximum)
+            }
             link.add(to: .main, forMode: .common)
             displayLinkProxy = proxy
             displayLink = link
@@ -161,36 +166,57 @@ struct ReaderContinuousTextView: UIViewRepresentable {
             displayLink = nil
             displayLinkProxy = nil
             interval = 0
-            motion = ReaderScrollMotion()
+            resetMotion()
             onChapterEnd = nil
+        }
+
+        private func resetMotion() {
+            motion = ReaderScrollMotion()
+            if let layer = textView?.layer, !CATransform3DIsIdentity(layer.sublayerTransform) {
+                UIView.performWithoutAnimation { layer.sublayerTransform = CATransform3DIdentity }
+            }
         }
 
         fileprivate func advance(_ link: CADisplayLink) {
             guard link === displayLink else { return }
-            guard let textView, interval > 0 else {
-                stop()
-                return
-            }
-            // 手指按下但还未越过拖动阈值时，原生滚动也应优先。
-            guard !textView.isScrollInProgress else {
-                motion = ReaderScrollMotion()
-                return
-            }
+            advance(timestamp: link.timestamp, targetTimestamp: link.targetTimestamp)
+        }
+
+        func advance(timestamp: TimeInterval, targetTimestamp: TimeInterval) {
+            guard interval > 0 else { return }
+            guard let textView else { stop(); return }
+            // 手指按下时立即交还原生滚动，不把图层偏移带入拖动或惯性。
+            guard !textView.isScrollInProgress else { resetMotion(); return }
+            let height = textView.bounds.height
+            let contentHeight = textView.contentSize.height
             switch motion.advance(
                 visibleOffset: Double(textView.contentOffset.y),
-                viewportHeight: Double(textView.bounds.height),
-                contentHeight: Double(textView.contentSize.height),
-                timestamp: link.timestamp, targetTimestamp: link.targetTimestamp,
-                interval: interval
+                viewportHeight: Double(height), contentHeight: Double(contentHeight),
+                timestamp: timestamp, targetTimestamp: targetTimestamp, interval: interval
             ) {
             case .scroll(let y):
-                textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: y), animated: false)
+                render(CGFloat(y), in: textView, bottom: contentHeight - height)
             case .chapterEnd:
                 let onChapterEnd = self.onChapterEnd
                 stop()
                 onChapterEnd?()
             case .none:
                 return
+            }
+        }
+
+        private func render(_ y: CGFloat, in textView: UITextView, bottom: CGFloat) {
+            // 原生视口按像素移动，余量由同一帧的图层合成补齐。不要对每帧叠加滚动动画。
+            let scale = max(textView.contentScaleFactor, 1)
+            let aligned = min((y * scale).rounded() / scale, bottom)
+            if textView.contentOffset.y != aligned {
+                textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: aligned), animated: false)
+            }
+            let remainder = textView.contentOffset.y - y
+            // 重排或外部跳转导致视口突变时，不把整段距离当成小数余量。
+            let translation = abs(remainder) <= 0.5 ? remainder : 0
+            UIView.performWithoutAnimation {
+                textView.layer.sublayerTransform = CATransform3DMakeTranslation(0, translation, 0)
             }
         }
 
