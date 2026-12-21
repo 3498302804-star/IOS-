@@ -405,6 +405,23 @@ struct ReaderTextRenderKey: Equatable {
     let highlight: ReaderSearchHighlight?
 }
 
+/// 短暂停留后保存；连续阅读时从第一次未保存的移动起算，避免反复延后。
+struct ReaderSaveWindow {
+    private var latestDeadline: ContinuousClock.Instant?
+    private var deadline: ContinuousClock.Instant?
+
+    mutating func record(at now: ContinuousClock.Instant = ContinuousClock().now) {
+        let limit = latestDeadline ?? now.advanced(by: .seconds(10))
+        latestDeadline = limit
+        deadline = min(limit, now.advanced(by: .milliseconds(500)))
+    }
+
+    func delay(at now: ContinuousClock.Instant = ContinuousClock().now) -> Duration {
+        guard let deadline else { return .zero }
+        return max(.zero, now.duration(to: deadline))
+    }
+}
+
 struct ReaderScrollPositionCoalescer {
     private(set) var lastEmittedPosition: ReadingPosition
     private var pendingPosition: ReadingPosition?

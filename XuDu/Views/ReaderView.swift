@@ -61,6 +61,7 @@ struct ReaderView: View {
     @State private var pageLayoutUpdateTask: Task<Void, Never>?
     @State private var paginationWorkerTask: Task<PaginationResult, Never>?
     @State private var readingPositionPersistenceTask: Task<Void, Never>?
+    @State private var saveWindow = ReaderSaveWindow()
     @State private var isShowingContents = false
     @State private var isShowingSettings = false
     @State private var isShowingBookmarks = false
@@ -107,10 +108,6 @@ struct ReaderView: View {
 
     private var pageAxis: ReaderPageAxis {
         turnStyle == .vertical ? .vertical : .horizontal
-    }
-
-    private var pageLayoutKey: String {
-        "\(fontSize)|\(fontStyleRawValue)|\(themeRawValue)|\(textColorHex)|\(nightTextColorHex)|\(backgroundColorHex)|\(eyeProtection)|\(brightness)|\(textLineSpacing)|\(paragraphSpacing)|\(pageInset)|\(showReadingStatus)"
     }
 
     private var isContinuousReading: Bool {
@@ -296,7 +293,7 @@ struct ReaderView: View {
     private func pagedReader(size: CGSize, availablePageSize: CGSize) -> some View {
         VStack(spacing: 0) {
             ZStack(alignment: .topLeading) {
-                if let visiblePage = visiblePages.first(where: { $0.id == currentPageIndex }) {
+                if let visiblePage = visiblePages[safe: currentPageIndex] {
                     let visibleAttributedPage = makeAttributedPage(visiblePage)
                     ReaderPageTurnView(
                         text: visibleAttributedPage.text,
@@ -332,14 +329,12 @@ struct ReaderView: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: ReaderPageSwipe.minimumDistance).onEnded(handlePageDrag)
         )
-        .onChange(of: pageLayoutKey) { _, _ in
-            schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000)
-        }
         .onAppear { prepareReader(availablePageSize: availablePageSize) }
         .onChange(of: availablePageSize) { _, newSize in
             guard newSize != pageSize else { return }
             pageSize = newSize
-            schedulePageLayoutUpdate()
+            // 合并连续拖动页边距产生的尺寸变化；普通翻页或切章不经过这段等待。
+            schedulePageLayoutUpdate(debounceNanoseconds: 120_000_000)
         }
     }
 
@@ -580,8 +575,9 @@ struct ReaderView: View {
         content
             .onChange(of: fontSize) { _, _ in updateTextLayoutPreference() }
             .onChange(of: fontStyleRawValue) { _, _ in updateTextLayoutPreference() }
-            .onChange(of: textColorHex) { _, _ in updateTextLayoutPreference() }
-            .onChange(of: nightTextColorHex) { _, _ in updateTextLayoutPreference() }
+            // 颜色只影响绘制。边距和状态栏占用的空间由 availablePageSize 统一处理。
+            .onChange(of: textColorHex) { _, _ in textRenderingGeneration &+= 1 }
+            .onChange(of: nightTextColorHex) { _, _ in textRenderingGeneration &+= 1 }
             .onChange(of: textLineSpacing) { _, _ in updateTextLayoutPreference() }
             .onChange(of: paragraphSpacing) { _, _ in updateTextLayoutPreference() }
             .onChange(of: pageInset) { _, _ in textRenderingGeneration &+= 1 }
@@ -590,9 +586,6 @@ struct ReaderView: View {
 
     private func withReaderAppearancePreferences(_ content: some View) -> some View {
         content
-                .onChange(of: backgroundColorHex) { _, _ in
-                if !isContinuousReading { schedulePageLayoutUpdate(debounceNanoseconds: 180_000_000) }
-            }
             .onChange(of: themeRawValue) { _, _ in
                 syncBackgroundWithTheme()
                 textRenderingGeneration &+= 1
@@ -934,7 +927,7 @@ struct ReaderView: View {
             }
             currentParagraph = max(position.paragraph, 0)
             currentOffset = max(position.offset, 0)
-            currentPageIndex = pageIndex(for: position)
+            currentPageIndex = ReaderPagination.pageIndex(for: position, in: pages)
             if isContinuousReading {
                 continuousScrollPosition = position
                 scrollToPositionGeneration &+= 1
@@ -1050,21 +1043,6 @@ struct ReaderView: View {
         }
     }
 
-    private func pageIndex(for position: ReadingPosition) -> Int {
-        pageIndex(for: position, in: pages)
-    }
-
-    private func pageIndex(for position: ReadingPosition, in pageCollection: [ReaderPaginationPage]) -> Int {
-        guard let firstPageAfterPosition = pageCollection.firstIndex(where: { page in
-            page.position.paragraph > position.paragraph ||
-                (page.position.paragraph == position.paragraph && page.position.offset > position.offset)
-        }) else {
-            return max(pageCollection.count - 1, 0)
-        }
-        if pageCollection[firstPageAfterPosition].position == position { return firstPageAfterPosition }
-        return max(firstPageAfterPosition - 1, 0)
-    }
-
     private func isForward(_ position: ReadingPosition) -> Bool {
         let isAfterCurrentPosition = position.chapter > currentChapter ||
             (position.chapter == currentChapter && position.paragraph > currentParagraph) ||
@@ -1083,20 +1061,23 @@ struct ReaderView: View {
 
     private func scheduleReadingPositionPersistence() {
         displayedPosition.record(currentReadingPosition, displayedChapter: displayedChapter)
-        let positionToSave = displayedPosition.position
-        readingPositionPersistenceTask?.cancel()
+        if readingPositionPersistenceTask == nil { saveWindow = ReaderSaveWindow() }
+        saveWindow.record()
+        guard readingPositionPersistenceTask == nil else { return }
         readingPositionPersistenceTask = Task { @MainActor in
-            do {
-                // 上次松手时排队的同步写盘，不应落在下一次拖动或惯性滑动中。
-                repeat {
-                    try await Task.sleep(for: .milliseconds(500))
-                } while isContinuousReading && continuousTextView?.isScrollInProgress == true
-            } catch {
-                return
+            while !Task.isCancelled {
+                let delay = saveWindow.delay()
+                let scrolling = isContinuousReading && continuousTextView?.isScrollInProgress == true
+                if delay == .zero, !scrolling {
+                    readingPositionPersistenceTask = nil
+                    // 只读已显示的位置；切章请求尚未完成时不能保存其临时位置。
+                    library.updatePosition(displayedPosition.position, for: book.id)
+                    return
+                }
+                do {
+                    try await Task.sleep(for: scrolling ? max(delay, .milliseconds(500)) : delay)
+                } catch { return }
             }
-            guard !Task.isCancelled else { return }
-            readingPositionPersistenceTask = nil
-            library.updatePosition(positionToSave, for: book.id)
         }
     }
 
@@ -1290,12 +1271,6 @@ struct ReaderView: View {
             return
         }
         pageLayoutUpdateTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .milliseconds(80))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
             let result = await workerTask.value
             guard !Task.isCancelled,
                   ReaderPagination.shouldApplyResult(generation: generation, currentGeneration: paginationGeneration),
@@ -1328,7 +1303,9 @@ struct ReaderView: View {
 
             readingPositionPersistenceTask?.cancel()
             readingPositionPersistenceTask = nil
-            let targetPageIndex = shouldLandAtEnd ? result.pages.count - 1 : pageIndex(for: savedPosition, in: result.pages)
+            let targetPageIndex = shouldLandAtEnd
+                ? result.pages.count - 1
+                : ReaderPagination.pageIndex(for: savedPosition, in: result.pages)
             let isChapterTurn = displayedChapter != nil && displayedChapter != configuration.chapter && !pages.isEmpty
             if isChapterTurn { pageTurnSequence &+= 1 }
             currentPageIndex = max(targetPageIndex, 0)
@@ -1337,8 +1314,11 @@ struct ReaderView: View {
             pendingPages = nil
             displayedChapter = configuration.chapter
             retainedParagraphs = result.paragraphs
-            currentParagraph = result.pages[currentPageIndex].position.paragraph
-            currentOffset = result.pages[currentPageIndex].position.offset
+            let anchor = ReaderPagination.readingAnchor(
+                savedPosition, pageStart: result.pages[currentPageIndex].position, paragraphs: result.paragraphs
+            )
+            currentParagraph = anchor.paragraph
+            currentOffset = anchor.offset
             syncBackgroundWithTheme()
             autoAdvancePendingChapter = nil
             if isChapterTurn {
@@ -1371,6 +1351,34 @@ enum ReaderPagination {
         generation == currentGeneration
     }
 
+    /// 重排后保留原来的文字位置。跨章反翻的末尾哨兵和无效旧存档才回退到页首。
+    static func readingAnchor(
+        _ requested: ReadingPosition, pageStart: ReadingPosition, paragraphs: [String]
+    ) -> ReadingPosition {
+        guard requested.chapter == pageStart.chapter,
+              paragraphs.indices.contains(requested.paragraph),
+              requested.offset >= 0,
+              requested.offset <= paragraphs[requested.paragraph].utf16.count else { return pageStart }
+        return requested
+    }
+
+    /// 同章的页首按段落和 UTF-16 偏移递增。查找不晚于目标的最后一个页首。
+    static func pageIndex(for position: ReadingPosition, in pages: [ReaderPaginationPage]) -> Int {
+        var lower = 0
+        var upper = pages.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            let start = pages[middle].position
+            if start.paragraph < position.paragraph ||
+                (start.paragraph == position.paragraph && start.offset <= position.offset) {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+        return max(lower - 1, 0)
+    }
+
     static func makePages(input: ReaderPaginationInput) -> [ReaderPaginationPage] {
         let configuration = input.configuration
         guard !input.paragraphs.isEmpty, configuration.width > 0, configuration.height > 0 else { return [] }
@@ -1392,15 +1400,13 @@ enum ReaderPagination {
             .paragraphStyle: paragraphStyle
         ]
 
-        let textStorage = NSTextStorage()
-        var paragraphRanges: [NSRange] = []
-        for (index, paragraph) in input.paragraphs.enumerated() {
-            paragraphRanges.append(NSRange(location: textStorage.length, length: (paragraph as NSString).length))
-            textStorage.append(NSAttributedString(string: paragraph, attributes: attributes))
-            if index < input.paragraphs.count - 1 {
-                textStorage.append(NSAttributedString(string: "\n", attributes: attributes))
-            }
-        }
+        // 与连续阅读共用换行和 UTF-16 位置语义，一章只创建一次正文和段落索引。
+        guard !Task.isCancelled else { return [] }
+        let offsets = ReaderChapterOffsetIndex(paragraphs: input.paragraphs)
+        let document = ReaderTextPositionMap.documentText(paragraphs: input.paragraphs)
+        guard !Task.isCancelled else { return [] }
+        let textStorage = NSTextStorage(string: document, attributes: attributes)
+        let source = document as NSString
 
         let layoutManager = NSLayoutManager()
         layoutManager.usesFontLeading = true
@@ -1418,18 +1424,14 @@ enum ReaderPagination {
                 forGlyphRange: glyphRange,
                 actualGlyphRange: nil
             )
-            guard !Task.isCancelled, characterRange.length > 0 else { break }
+            guard !Task.isCancelled, characterRange.length > 0,
+                  NSMaxRange(characterRange) > nextCharacter else { return [] }
 
-            let firstParagraph = paragraphRanges.firstIndex { range in
-                NSMaxRange(range) > characterRange.location || range.location >= characterRange.location
-            } ?? max(paragraphRanges.count - 1, 0)
-            let range = paragraphRanges[firstParagraph]
-            let offset = min(max(characterRange.location - range.location, 0), range.length)
             pages.append(ReaderPaginationPage(
                 id: pages.count,
-                position: ReadingPosition(chapter: input.configuration.chapter, paragraph: firstParagraph, offset: offset),
+                position: offsets.position(forUTF16Offset: characterRange.location, chapter: configuration.chapter),
                 utf16Range: characterRange.location..<NSMaxRange(characterRange),
-                text: textStorage.attributedSubstring(from: characterRange).string
+                text: source.substring(with: characterRange)
             ))
             nextCharacter = NSMaxRange(characterRange)
         }

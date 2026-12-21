@@ -493,6 +493,67 @@ final class BookTests: XCTestCase {
         XCTAssertEqual(pages.dropFirst().first?.position.offset, pages[0].text.utf16.count)
     }
 
+    func testContinuousReadingCannotPostponeProgressForever() {
+        let start = ContinuousClock().now
+        var window = ReaderSaveWindow()
+        for tick in 0...24 {
+            window.record(at: start.advanced(by: .milliseconds(tick * 400)))
+        }
+        XCTAssertEqual(window.delay(at: start.advanced(by: .milliseconds(9750))), .milliseconds(250))
+        window.record(at: start.advanced(by: .seconds(10)))
+        XCTAssertEqual(window.delay(at: start.advanced(by: .seconds(10))), .zero)
+        window = ReaderSaveWindow()
+        window.record(at: start)
+        window.record(at: start.advanced(by: .milliseconds(250)))
+        XCTAssertEqual(window.delay(at: start.advanced(by: .milliseconds(500))), .milliseconds(250))
+        XCTAssertEqual(window.delay(at: start.advanced(by: .seconds(1))), .zero)
+    }
+
+    func testPageLookupFindsLastStartNotAfterBookmark() {
+        let pages = [(0, 0), (0, 24), (1, 0), (5, 4)].enumerated().map { index, start in
+            ReaderPaginationPage(id: index, position: ReadingPosition(chapter: 2, paragraph: start.0, offset: start.1),
+                                 utf16Range: index..<(index + 1), text: "页")
+        }
+        for (paragraph, offset, expected) in [(0, 0, 0), (0, 23, 0), (0, 24, 1), (1, 0, 2), (5, 3, 2), (5, 4, 3), (9, 0, 3)] {
+            let location = ReadingPosition(chapter: 2, paragraph: paragraph, offset: offset)
+            XCTAssertEqual(ReaderPagination.pageIndex(for: location, in: pages), expected)
+        }
+        XCTAssertEqual(ReaderPagination.pageIndex(for: ReadingPosition(), in: []), 0)
+    }
+
+    func testResizingPageKeepsOriginalTextAnchorAndRejectsEndSentinel() {
+        let paragraphs = [String(repeating: "字", count: 300)]
+        let original = ReadingPosition(chapter: 2, offset: 100)
+        let start = ReadingPosition(chapter: 2)
+        let restored = ReaderPagination.readingAnchor(original, pageStart: start, paragraphs: paragraphs)
+        XCTAssertEqual(restored, original, "边距变窄后原位置落到第一页，不能把进度重置到段首")
+        let pages = [0, 100, 200].enumerated().map { i, offset in
+            ReaderPaginationPage(id: i, position: ReadingPosition(chapter: 2, offset: offset),
+                                 utf16Range: offset..<(offset + 100), text: String(repeating: "字", count: 100))
+        }
+        XCTAssertEqual(ReaderPagination.pageIndex(for: restored, in: pages), 1)
+        let end = ReadingPosition(chapter: 2, paragraph: .max, offset: .max)
+        XCTAssertEqual(ReaderPagination.readingAnchor(end, pageStart: pages[2].position, paragraphs: paragraphs), pages[2].position)
+        let invalid = ReadingPosition(chapter: 2, offset: 301)
+        XCTAssertEqual(ReaderPagination.readingAnchor(invalid, pageStart: pages[2].position, paragraphs: paragraphs), pages[2].position)
+    }
+
+    func testLongMixedChapterKeepsTextAndReversiblePageStarts() {
+        let paragraphs = Array(repeating: ["甲😀乙", "", "第二段\n另起一行", "长段落"], count: 100).flatMap { $0 }
+        let configuration = ReaderPaginationConfiguration(
+            chapter: 3, width: 150, height: 90, fontStyle: .system, fontSize: 16,
+            textColor: ReaderColorComponents(red: 0, green: 0, blue: 0), lineSpacing: 3, paragraphSpacing: 5
+        )
+        let pages = ReaderPagination.makePages(input: ReaderPaginationInput(paragraphs: paragraphs, configuration: configuration))
+        XCTAssertGreaterThan(pages.count, 10)
+        XCTAssertEqual(pages.map(\.text).joined(), paragraphs.joined(separator: "\n"))
+        for (index, page) in pages.enumerated() {
+            XCTAssertEqual(page.id, index)
+            XCTAssertEqual(ReaderTextPositionMap.utf16Offset(for: page.position, paragraphs: paragraphs), page.utf16Range.lowerBound)
+            XCTAssertEqual(ReaderPagination.pageIndex(for: page.position, in: pages), index)
+        }
+    }
+
     func testPaginationOnlyAcceptsTheLatestGeneration() {
         XCTAssertTrue(ReaderPagination.shouldApplyResult(generation: 3, currentGeneration: 3))
         XCTAssertFalse(ReaderPagination.shouldApplyResult(generation: 2, currentGeneration: 3))
